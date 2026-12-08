@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Mantra calculator, dictionary and grimoire planner for Treasure of the Rudras (Rudra no Hihou, SNES, Aeon Genesis translation).">
+<title>Kotodama Workshop: Rudra no Hihou mantra builder</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <h1>Kotodama Workshop</h1>
+    <p class="sub">Mantra calculator for Treasure of the Rudras (English patch)</p>
+  </div>
+  <nav class="tabs" aria-label="Sections">
+    <button type="button" data-tab="builder">Builder</button>
+    <button type="button" data-tab="grimoire">Grimoire</button>
+    <button type="button" data-tab="dictionary">Dictionary</button>
+    <button type="button" data-tab="lab">Lab</button>
+    <button type="button" data-tab="help">How it works</button>
+  </nav>
+</header>
+
+<main>
+  <!-- BUILDER -->
+  <section id="tab-builder" class="tab" aria-label="Builder">
+    <label class="mantra-in">
+      <span class="sr">Mantra</span>
+      <input id="mantraIn" type="text" maxlength="12" placeholder="Type a mantra" autocapitalize="characters" autocomplete="off" spellcheck="false">
+    </label>
+    <div id="letters" class="letters" aria-hidden="true"></div>
+    <div id="chips" class="chips"></div>
+
+    <details class="picker" id="pickerBox" open>
+      <summary>Add words</summary>
+      <div class="toolbar">
+        <input id="pickQ" type="search" placeholder="Search words (e.g. IG, REX, damage, heal)" autocomplete="off">
+        <div class="seg" id="modeSeg" role="group" aria-label="Word source">
+          <button type="button" data-mode="all">All words</button>
+          <button type="button" data-mode="pool">My pool <span id="poolCount"></span></button>
+        </div>
+      </div>
+      <div id="pickList" class="picklist"></div>
+    </details>
+
+    <div id="result" class="result"></div>
+
+    <div class="actions">
+      <input id="labelIn" type="text" placeholder="Name this mantra (optional)" maxlength="40">
+      <button type="button" id="saveBtn" class="primary">Write to grimoire</button>
+      <button type="button" id="clearBtn">Clear</button>
+    </div>
+  </section>
+
+  <!-- GRIMOIRE -->
+  <section id="tab-grimoire" class="tab" aria-label="Grimoire">
+    <div class="pagetabs" id="gPages"></div>
+    <div id="gSlots" class="gslots"></div>
+  </section>
+
+  <!-- DICTIONARY -->
+  <section id="tab-dictionary" class="tab" aria-label="Dictionary">
+    <div class="toolbar wrap">
+      <input id="dQ" type="search" placeholder="Search name or effect" autocomplete="off">
+      <select id="dEl" aria-label="Element">
+        <option value="">Any element</option>
+        <option value="fire">Fire</option><option value="water">Water</option>
+        <option value="wind">Wind</option><option value="lightning">Lightning</option>
+        <option value="light">Light</option><option value="dark">Dark</option>
+        <option value="void">Void</option><option value="earth">Earth</option>
+        <option value="none">No element (support)</option>
+      </select>
+      <select id="dKind" aria-label="Kind">
+        <option value="">Any effect</option>
+        <option value="damage">Damage</option>
+        <option value="status">Damage + status</option>
+        <option value="heal">Healing</option>
+        <option value="support">Support</option>
+        <option value="fixed">Fixed (death, sacrifice…)</option>
+      </select>
+      <select id="dTarget" aria-label="Targets">
+        <option value="">Any targets</option>
+        <option value="single">Single</option>
+        <option value="multi">Multiple</option>
+      </select>
+      <select id="dShow" aria-label="Show">
+        <option value="">All words</option>
+        <option value="pool">In my pool</option>
+        <option value="prefix">Prefix data known</option>
+      </select>
+      <select id="dSort" aria-label="Sort">
+        <option value="name">Sort: name</option>
+        <option value="mp">Sort: MP</option>
+        <option value="rank">Sort: rank</option>
+        <option value="len">Sort: length</option>
+      </select>
+    </div>
+    <p class="muted" id="dSummary"></p>
+    <div id="dList" class="dlist"></div>
+    <button type="button" id="dMore" class="more" hidden>Show more</button>
+  </section>
+
+  <!-- LAB -->
+  <section id="tab-lab" class="tab" aria-label="Lab">
+    <p class="lead">Most words' prefix effects aren't documented. Measure them in the game and the calculator will use your numbers.</p>
+    <div class="card">
+      <label class="field">Word to measure
+        <input id="labWord" type="text" maxlength="12" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="e.g. KAA">
+      </label>
+      <div id="labBody"></div>
+    </div>
+    <h3 class="h">Your measurements</h3>
+    <div id="labLog"></div>
+  </section>
+
+  <!-- HELP -->
+  <section id="tab-help" class="tab prose" aria-label="How it works">
+    <h2>How mantras really work</h2>
+    <p>The game has a dictionary of about 2,200 words. Every word has <b>two</b> effects: one when it's the <b>root</b> and one when it's a <b>prefix</b>.</p>
+    <ol>
+      <li><b>Reading.</b> The game reads your mantra from the <b>end</b>, taking the <b>longest word</b> that ends there. That word is the <b>root</b>. It repeats on what's left; every other word is a <b>prefix</b>. <i>IGIG</i> is read as <i>I + GIG</i> (GIG is a 19 MP all-target lightning word), not IG + IG.</li>
+      <li><b>No real suffixes.</b> IGNA, IGREX, IGTEUM… are single dictionary words. Putting a word at the end makes it the new root and turns everything before it into prefixes.</li>
+      <li><b>MP</b> = root MP + every prefix's MP. Minimum 1.</li>
+      <li><b>Power</b>: prefixes are applied from right to left, each on the result so far. How much a prefix adds depends on elements:
+        <ul>
+          <li>Same element: adds its full power; targets don't change.</li>
+          <li>Opposite element (fire/water, wind/lightning, light/dark): adds nothing and <b>halves</b> the power so far; element and targets don't change. That's why TOUBIRD stays wind and SOAGOD stays dark.</li>
+          <li>Unrelated elements: adds half its power; can change targets and element.</li>
+          <li>Either side has no element (void, earth, healing, support): adds its full power; can change targets and element.</li>
+          <li>Fixed-effect roots (death, sacrifice…) ignore prefixes entirely.</li>
+        </ul></li>
+      <li><b>Repeating a prefix</b> adds it, then halves the whole power (again for each extra copy). YOUYOUIG costs more and hits weaker than YOUIG.</li>
+      <li>Power never drops below 0 midway, so <b>word order can matter</b> when prefixes subtract.</li>
+      <li><b>Damage</b> ≈ (Intelligence + 4 × power) × 0.75 if it hits multiple targets × 0.5 against the same element / × 2 against the opposite × 0.5 through a matching barrier, ±1/16 random, × (255 − magic defense) / 256.</li>
+      <li><b>Healing</b> = a hidden "kindness" stat + power. No randomness, which makes it the best way to measure prefixes (see the Lab).</li>
+    </ol>
+    <h3>What's known and what isn't</h3>
+    <p>Root MP, element and targets come from the English ROM's word list (Reonis). Prefix effects and exact root power are only known for a few words; the rest show as "?" until you measure them. Values marked "assumed" are guesses: a prefix is assumed to have the same element and target range as the word does as a root.</p>
+    <h3>Sources</h3>
+    <ul>
+      <li>God Bird, <a href="https://god-bird.net/data/rudra/kotolecz.html" target="_blank" rel="noopener">ルドラ言霊完全調査</a> and the <a href="https://god-bird.net/data/rudra/kotolec.html" target="_blank" rel="noopener">言霊講座</a> series.</li>
+      <li>Kurt Reonis, Treasure of the Rudras Mantra Listing (GameFAQs), word list ripped from the ROM.</li>
+      <li>Zajin, English Mantra Guide (GameFAQs).</li>
+      <li>Aeon Genesis English translation v2.10.</li>
+    </ul>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="backup">
+    <button type="button" id="exportBtn">Export backup</button>
+    <label class="btn">Import backup<input type="file" id="importIn" accept=".json,application/json" hidden></label>
+    <button type="button" id="resetBtn" class="danger">Reset everything</button>
+  </div>
+  <p class="muted">Your pool, grimoire and measurements are saved in this browser only. Use Export / Import to move them between devices. Fan-made tool, not affiliated with Square Enix.</p>
+</footer>
+
+<dialog id="saveDlg">
+  <div class="dlg">
+    <h2>Write to grimoire</h2>
+    <p id="saveWhat" class="mono"></p>
+    <div class="pagetabs" id="dlgPages"></div>
+    <div class="slotpick" id="dlgSlots"></div>
+    <p class="muted small">Picking an occupied slot replaces it (you can undo).</p>
+    <div class="dlg-actions"><button type="button" data-close>Cancel</button></div>
+  </div>
+</dialog>
+
+<dialog id="wordDlg">
+  <form class="dlg" id="wordForm" method="dialog">
+    <h2 id="wordDlgTitle">Word</h2>
+    <div id="wordInfo"></div>
+    <h3 class="h">As a prefix</h3>
+    <div class="form">
+      <label>MP change <small>(blank = unknown)</small><input name="mp" type="number" step="1" inputmode="numeric"></label>
+      <label>Power change <small>(blank = unknown)</small><input name="power" type="number" step="1" inputmode="numeric"></label>
+      <label>Element
+        <select name="element">
+          <option value="none">None</option><option value="fire">Fire</option><option value="water">Water</option>
+          <option value="wind">Wind</option><option value="lightning">Lightning</option>
+          <option value="light">Light</option><option value="dark">Dark</option>
+        </select>
+      </label>
+      <label>Changes spell element?
+        <select name="grant"><option value="true">Yes</option><option value="false">No</option></select>
+      </label>
+      <label>Targets
+        <select name="range"><option value="">No change</option><option value="single">Makes single</option><option value="multi">Makes multiple</option></select>
+      </label>
+      <label>Root power <small>(blank = unknown)</small><input name="rootPower" type="number" step="1" inputmode="numeric"></label>
+      <label class="full">Where I found it<input name="found" type="text" maxlength="80"></label>
+      <label class="check full"><input name="pool" type="checkbox"> In my pool</label>
+    </div>
+    <p class="muted small" id="wordSrc"></p>
+    <div class="dlg-actions">
+      <button type="button" id="wordReset" class="danger">Forget my values</button>
+      <button type="button" data-close>Cancel</button>
+      <button type="submit" class="primary">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+<script src="words.js"></script>
+<script src="known.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
