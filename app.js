@@ -125,20 +125,23 @@ function catalog(type) {
   return (lists[type] = out);
 }
 
+/* An affix only sets how many targets there are. The side (ally or enemy) comes from the mantra's effect,
+   so it's named only when the affix brings its own effect. */
+const howMany = t => ['everyone', 'one target', 'all targets', 'random target'][t & 3];
 function prefixText(it) {
   const { p, w } = it, f = p.flags, out = [`${signed(p.mp)} MP`, f & 2 ? `sets power to ${w[8]}, then ${signed(p.power)}` : `${signed(p.power)} power`];
   const r = { kind: w[13], bits: Array.from(w.slice(2, 8)), el: w[1] };
-  if (f & 8) out.push(['hits everyone', 'single target', 'all targets', 'random target'][w[11] & 3]);
+  if (f & 8) out.push(f & 1 && !plainDamage(r) ? targets(compute(it.id).t).toLowerCase() : howMany(w[11]));
   if (f & 16) out.push(`resets MP to ${w[12]} first`);
   if (f & 1 && !plainDamage(r)) out.push(`turns it into: ${lower(effect(r))}`);
   else if (f & 4) out.push(`turns it ${w[1] ? EL[w[1]] : 'void'}`);
-  else if (w[1]) out.push(`${EL[w[1]]} word`);
+  else if (w[1]) out.push(`${EL[w[1]]} word, but doesn't change the element`);
   return out.join(' · ');
 }
 function affixText(it) {
   const { r, own, dmp, dpow, except } = it.c, out = [`${signed(dmp)} MP`];
   if (hasPower(r)) out.push(`${signed(dpow)} power`);
-  out.push(targets(r.t).toLowerCase());
+  out.push(plainDamage(r) ? howMany(r.t) : targets(r.t).toLowerCase());
   if (kindOf(r) === 0x16 && own) out.push("magic defense up, halves the core's element");
   else if (!plainDamage(r)) out.push(lower(effect(r)));
   else if (!own) out.push(`becomes ${r.el ? EL[r.el] : 'void'}`);
@@ -206,7 +209,7 @@ const setPool = (id, on) => { if (on) state.pool[id] = true; else delete state.p
 const poolSize = () => Object.keys(state.pool).length;
 
 /* List settings. The Builder always opens on "My pool". */
-const pick = { type: 'core', src: 'pool', q: '', sort: 'power', shown: STEP };
+const pick = { type: 'core', src: 'pool', q: '', sort: 'basic', rev: false, shown: STEP };
 
 /* ======================= toast ======================= */
 let toastTimer = null;
@@ -231,14 +234,18 @@ function render() { DRAW[state.tab](); }
 
 /* ======================= lists ======================= */
 function order(list, o) {
-  if (o.type === 'core') return list;
-  const byName = (a, b) => a.id.length - b.id.length || a.id.localeCompare(b.id);
-  return list.slice().sort({
-    power: (a, b) => (b.rank ? 1 : 0) - (a.rank ? 1 : 0) || (a.rank ? a.mp - b.mp : b.power - a.power) || a.mp - b.mp || byName(a, b),
+  const place = it => CORES.indexOf(it.id);   // ties between cores keep the usual element order
+  const byName = (a, b) => a.id.length - b.id.length || (o.type === 'core' ? place(a) - place(b) : a.id.localeCompare(b.id));
+  const byPower = (a, b) => b.power - a.power || a.mp - b.mp || byName(a, b);
+  const out = list.slice().sort({
+    // cores in element order; the nine standard suffixes from cheapest to priciest, then the rest by power
+    basic: (a, b) => o.type === 'core' ? place(a) - place(b) : (b.rank ? 1 : 0) - (a.rank ? 1 : 0) || (a.rank ? a.mp - b.mp : 0) || byPower(a, b),
+    power: byPower,
     mp: (a, b) => a.mp - b.mp || b.power - a.power || byName(a, b),
     len: byName,
     name: (a, b) => a.id.localeCompare(b.id),
   }[o.sort]);
+  return o.rev ? out.reverse() : out;
 }
 function filtered(o) {
   const q = o.q.trim().toLowerCase(), nq = norm(o.q);
@@ -264,6 +271,8 @@ function syncControls(root, o) {
   $$('[data-type]', root).forEach(b => b.classList.toggle('active', b.dataset.type === o.type));
   $$('[data-src]', root).forEach(b => b.classList.toggle('active', b.dataset.src === o.src));
   $('.sort', root).value = o.sort;
+  $('.rev', root).classList.toggle('active', o.rev);
+  $('.rev', root).setAttribute('aria-pressed', o.rev);
 }
 
 /* ======================= builder ======================= */
@@ -284,9 +293,9 @@ function renderBuilder() {
 }
 const INTRO = {
   core: 'The nine basic words: six elements, void, earth and healing.',
-  prefix: 'Every dictionary word can go in front of a mantra. If its element is unrelated to the mantra’s, it gives half its power; if it’s the opposite, it halves the mantra instead.',
-  suffix: 'Words that change the elemental cores in the same way, compared with the bare core. The nine rank suffixes are listed first when sorted by rank.',
-  pair: 'Pairs that work as a set around a core, such as GRAN + IG + NA. Each half alone does something else.',
+  prefix: 'Every dictionary word can go in front of a mantra. If its element is unrelated to the mantra’s, it gives half its power; if it’s the opposite, it halves the mantra instead. “Target” means an enemy or an ally, depending on what the mantra does.',
+  suffix: 'Words that change the elemental cores in the same way, compared with the bare core. “Basics first” puts the nine standard ones on top: the game’s own spell levels, from NA and LUS up to TEUM. “Target” means an enemy or an ally, depending on what the mantra does.',
+  pair: 'Pairs that work as a set around a core, such as GRAN + IG + NA. Each half alone does something else. “Target” means an enemy or an ally, depending on what the mantra does.',
   word: 'Every word in the game’s dictionary, with what it does alone or at the end of a mantra.',
 };
 function renderPicker() {
@@ -313,7 +322,7 @@ function renderPicker() {
 function stepText(s, prev) {
   const a = s.after;
   if (s.rule === 'root') return wordText(a);
-  if (s.rule === 'opposite') return 'opposite element: power halved, nothing else changes';
+  if (s.rule === 'opposite') return 'opposite element: power halved, only its MP is added';
   const out = [];
   if (s.rule === 'fixed') out.push("no MP or power change: this effect ignores them");
   else {
@@ -467,6 +476,7 @@ function wireList(root, o, draw) {
   });
   $('.search', root).addEventListener('input', e => { o.q = e.target.value; reset(); });
   $('.sort', root).addEventListener('change', e => { o.sort = e.target.value; reset(); });
+  $('.rev', root).addEventListener('click', () => { o.rev = !o.rev; reset(); });
   $('.more', root).addEventListener('click', () => { o.shown += STEP * 2; draw(); });
 }
 wireList($('#picker'), pick, renderPicker);

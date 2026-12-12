@@ -51,8 +51,9 @@
       <div class="toolbar">
         <input class="search" type="search" placeholder="Search name or effect (e.g. spirit up)" autocomplete="off" aria-label="Search">
         <select class="sort" aria-label="Sort by">
-          <option value="power">Sort: rank, power</option><option value="mp">Sort: MP</option><option value="len">Sort: shortest</option><option value="name">Sort: name</option>
+          <option value="basic">Sort: basics first</option><option value="power">Sort: power</option><option value="mp">Sort: MP</option><option value="len">Sort: shortest</option><option value="name">Sort: name</option>
         </select>
+        <button type="button" class="rev" aria-pressed="false">⇅ Reverse</button>
       </div>
       <p class="lead small" id="pickIntro"></p>
       <p class="muted small" id="pickSummary"></p>
@@ -85,11 +86,12 @@
       <li>Prefixes are applied one by one, from right to left. Each adds its MP and power, and some overwrite the targets, the element or the whole effect. That's why SCARLET (S + C + AR + L + E + T) ends as Spirit up: S replaces the effect at the last step.</li>
       <li>Elements decide how much a prefix does:
         <ul>
-          <li>Same element: full power, nothing else changes.</li>
-          <li>Opposite element (fire/water, wind/lightning, light/dark): the mantra's power is <b>halved</b>, nothing else changes.</li>
+          <li>Same element: full power and MP, nothing else changes.</li>
+          <li>Opposite element (fire/water, wind/lightning, light/dark): the mantra's power is <b>halved</b>, and the prefix's MP is still added.</li>
           <li>Unrelated elements: half the prefix's power.</li>
           <li>Either one has no element: full power.</li>
         </ul></li>
+      <li>Having an element and changing the element are separate things. KARU is a fire word, but it never turns a mantra into fire; TORNEDO is a wind word that does turn one into wind. LEF can't be turned at all: whatever you put in front, it stays healing.</li>
       <li>Repeating a word halves the power. The root counts as a first use.</li>
       <li>Instant death, banishing and self-sacrifice ignore the MP and power of further prefixes.</li>
       <li>MP stays between 1 and 99, and power between 0 and 255.</li>
