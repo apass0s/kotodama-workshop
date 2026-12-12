@@ -1,41 +1,63 @@
-# Kotodama Workshop
+# 言霊工房 · Kotodama Workshop
 
-A mantra builder for *Treasure of the Rudras* (Rudra no Hihou, SNES) with the Aeon Genesis English translation v2.10 (12-letter mantras).
+A mantra calculator for the English patch of *Treasure of the Rudras* (ルドラの秘宝, Square, SNES, 1996).
 
-Created by [apass0s](https://github.com/apass0s).
+**[Open the workshop](https://apass0s.github.io/kotodama-workshop/)**. It runs in the browser, on desktop and mobile, with nothing to install.
 
-## What it does
+![The Builder and the Grimoire](docs/screenshot.png)
 
-- **Builder**: type a mantra or assemble it from cores, prefixes, suffixes and pairs. Shows MP, power, targets and effect, calculated with the game's own rules and numbers. Below it, every core, prefix, suffix, pair and dictionary word, with what it changes: tick what you've discovered to build your pool, and tap one to see it on all nine cores. The list opens on your pool.
-- **Grimoire**: 4 pages × 8 slots, like the in-game book.
-- **Rules**: how the game reads and calculates mantras.
+In *Treasure of the Rudras* you cast magic by writing words. Almost any combination of letters does something, and the game never tells you why. This tool does: type a mantra and see what it will do before you spend a grimoire slot on it.
 
-Your data is saved in the browser. Use **Export / Import backup** to move it between devices.
+## Features
 
-## Files to publish
+- **Builder**: type a mantra, or assemble it from cores, prefixes, suffixes and pairs. You see its MP, power, targets and effect, plus a step-by-step breakdown of how the game reads it.
+- **Component pool**: tick the components you've discovered and build only with those, or browse the game's full dictionary of 1,968 words.
+- **Grimoire**: plan your 32 mantras on 4 pages of 8, as in the game.
+- **Rules**: how mantras are read, the damage and healing formulas, and each character's hidden healing stat.
 
-| File | What it is |
+Your pool and grimoire are saved in your browser. Export and import a backup to move them to another device.
+
+## Compatibility
+
+The tool matches the **Aeon Genesis English translation v2.10**, which allows mantras of up to 12 letters. The Japanese original uses a different word list, so the results don't apply to it.
+
+## Accuracy
+
+The results come from the game itself:
+
+- The word list and effect numbers are extracted from the patched ROM.
+- `engine.js` is a JavaScript port of the game's own mantra routine. It was compared with the original code, run in an emulator, on 17,952 mantras, with no differences.
+- The damage and healing formulas were read from the battle code and checked the same way, on 6,700 simulated casts.
+
+Found a mantra that behaves differently in the game? [Open an issue](https://github.com/apass0s/kotodama-workshop/issues) with the mantra, what the tool says and what happened.
+
+## Development
+
+It's plain HTML, CSS and JavaScript, with no dependencies and no build step. Clone the repository and open `index.html`.
+
+| File | Purpose |
 |---|---|
 | `index.html`, `style.css` | Page and styles |
-| `app.js` | The interface |
-| `engine.js` | The game's mantra routine, rewritten in JavaScript |
-| `data.js` | Word list and effect numbers (generated, see below) |
+| `app.js` | Interface |
+| `engine.js` | Mantra routine |
+| `data.js` | Word list and effect numbers, generated from the ROM |
+| `tools/extract_rom.py` | Generates `data.js` |
 
-**Don't publish** the `rudra-e` folder (ROMs and patch) or the guides (`reonis.txt`, `zajin.txt`, `rnhmanual.txt`, `rudra_notes_utf8.txt`, `Rudra-ReadMe.txt`): they're other people's copyrighted work. The site doesn't need them.
+To regenerate `data.js`, you need Python 3 and your own patched ROM:
 
-`tools/extract_rom.py` regenerates `data.js` from your own patched ROM:
+```
+python tools/extract_rom.py "path/to/patched-rom.sfc" data.js
+```
 
-    python tools/extract_rom.py "rudra-e/Rudra no Hihou (Japan) (patched).sfc" data.js
+No ROM is included in this repository.
 
-## Publish on GitHub Pages
+## Credits
 
-1. Create a repository and upload the five files above (and this README).
-2. **Settings → Pages → Deploy from a branch**, branch `main`, folder `/ (root)`.
-3. The site appears at `https://<your-user>.github.io/<repo-name>/`.
+Created by [apass0s](https://github.com/apass0s), with these sources:
 
-## Sources and credits
+- **Aeon Genesis**: the English translation.
+- **[God Bird](https://god-bird.net/data/rudra/kotolecz.html)**: research on the Japanese version's mantras, used for the support effects and to cross-check the formulas.
+- **Kurt Reonis**, *Treasure of the Rudras Mantra Listing*: effect names.
+- **Zajin**, *English Mantra Guide*: MP measurements, used as a check.
 
-- Aeon Genesis: English translation v2.10. Word list, effects, rules and the damage and healing formulas were read from the patched game.
-- God Bird: ルドラ言霊完全調査 and the 言霊講座 series (descriptions of support effects; formulas used as a cross-check).
-- Kurt Reonis: Treasure of the Rudras Mantra Listing (effect names, used to check the extracted data).
-- Zajin: English Mantra Guide (MP measurements, used as a check).
+This is a fan-made project, not affiliated with Square Enix. *Treasure of the Rudras* and its contents belong to their respective owners.
