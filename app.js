@@ -394,8 +394,10 @@ function openInfo(id, role) {
     if (pre) html.push(`<p><b>Before a core:</b> ${esc(prefixText(pre))}</p>`);
     if (suf) html.push(`<p><b>After a core:</b> ${esc(affixText(suf))}</p>`);
     if (w) {
-      const same = K.WORDS.filter(x => x.pre === w.pre && x.root === w.root && x.name !== id).map(x => x.name).sort((a, b) => a.length - b.length);
-      if (same.length) html.push(`<p class="small muted">Does exactly the same: ${same.slice(0, 14).join(', ')}${same.length > 14 ? ` and ${same.length - 14} more` : ''}</p>`);
+      const names = f => K.WORDS.filter(x => x.root === w.root && x.name !== id && f(x)).map(x => x.name).sort((a, b) => a.length - b.length);
+      const line = (label, l) => { if (l.length) html.push(`<p class="small muted">${label}: ${l.slice(0, 14).join(', ')}${l.length > 14 ? ` and ${l.length - 14} more` : ''}</p>`); };
+      line('Does exactly the same', names(x => x.pre === w.pre));
+      line('Same alone or at the end of a mantra, but different at the start', names(x => x.pre !== w.pre));
     }
     const t = [coreTable('Before each core', c => id + c), coreTable('After each core', c => c + id)];
     html.push(...(role === 'suffix' ? t.reverse() : t));
