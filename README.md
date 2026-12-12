@@ -1,14 +1,14 @@
 # Kotodama Workshop
 
-A mantra calculator for *Treasure of the Rudras* (Rudra no Hihou, SNES), using the Aeon Genesis English translation (12-letter mantras).
+A mantra builder for *Treasure of the Rudras* (Rudra no Hihou, SNES) with the Aeon Genesis English translation v2.10 (12-letter mantras).
+
+Created by [apass0s](https://github.com/apass0s).
 
 ## What it does
 
-- **Builder**: type a mantra (or add words from a searchable list). The tool reads it the way the game does: from the end, taking the longest dictionary word each time. It shows the root, each prefix, the MP, element, targets, and power step by step.
+- **Builder**: type a mantra or assemble it from cores, prefixes, suffixes and pairs. Shows MP, power, targets and effect, calculated with the game's own rules and numbers. Below it, every core, prefix, suffix, pair and dictionary word, with what it changes: tick what you've discovered to build your pool, and tap one to see it on all nine cores. The list opens on your pool.
 - **Grimoire**: 4 pages × 8 slots, like the in-game book.
-- **Dictionary**: all ~2,200 words from the English ROM's word list, with their root MP, element and targets. Tick the ones you've discovered to build your pool.
-- **Lab**: measure a word's prefix effect in the game (MP from the enscribe menu, power from a healing test) and the calculator uses your numbers.
-- **How it works**: the rules, with sources.
+- **Rules**: how the game reads and calculates mantras.
 
 Your data is saved in the browser. Use **Export / Import backup** to move it between devices.
 
@@ -16,17 +16,16 @@ Your data is saved in the browser. Use **Export / Import backup** to move it bet
 
 | File | What it is |
 |---|---|
-| `index.html` | Page layout |
-| `style.css` | Styles |
-| `app.js` | Parser, calculator and UI |
-| `words.js` | Word list (generated, see below) |
-| `known.js` | Prefix effects and root powers known from guides, with sources. Edit to add more. |
+| `index.html`, `style.css` | Page and styles |
+| `app.js` | The interface |
+| `engine.js` | The game's mantra routine, rewritten in JavaScript |
+| `data.js` | Word list and effect numbers (generated, see below) |
 
-`tools/build_words.py` regenerates `words.js` from Reonis' listing:
+**Don't publish** the `rudra-e` folder (ROMs and patch) or the guides (`reonis.txt`, `zajin.txt`, `rnhmanual.txt`, `rudra_notes_utf8.txt`, `Rudra-ReadMe.txt`): they're other people's copyrighted work. The site doesn't need them.
 
-    python tools/build_words.py reonis.txt words.js
+`tools/extract_rom.py` regenerates `data.js` from your own patched ROM:
 
-Don't publish the source texts (`reonis.txt`, `zajin.txt`, `rnhmanual.txt`, etc.): they're other people's copyrighted guides.
+    python tools/extract_rom.py "rudra-e/Rudra no Hihou (Japan) (patched).sfc" data.js
 
 ## Publish on GitHub Pages
 
@@ -36,7 +35,7 @@ Don't publish the source texts (`reonis.txt`, `zajin.txt`, `rnhmanual.txt`, etc.
 
 ## Sources and credits
 
-- God Bird: ルドラ言霊完全調査 and the 言霊講座 series (rules, formulas, original prefix values).
-- Kurt Reonis: Treasure of the Rudras Mantra Listing (word list ripped from the English ROM). His FAQ asks to be contacted for uses other than viewing.
-- Zajin: English Mantra Guide (MP measurements).
-- Aeon Genesis: English translation v2.10.
+- Aeon Genesis: English translation v2.10. Word list, effects, rules and the damage and healing formulas were read from the patched game.
+- God Bird: ルドラ言霊完全調査 and the 言霊講座 series (descriptions of support effects; formulas used as a cross-check).
+- Kurt Reonis: Treasure of the Rudras Mantra Listing (effect names, used to check the extracted data).
+- Zajin: English Mantra Guide (MP measurements, used as a check).

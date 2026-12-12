@@ -1,797 +1,554 @@
 (() => {
 'use strict';
+const K = window.Kotodama;
+const { MAX_LETTERS, EL, norm, compute, lookup } = K;
 
-/* ======================= constants & helpers ======================= */
-
-const MAX_LETTERS = 12;
-const PAGES = 4, PER_PAGE = 8;
+/* ======================= helpers ======================= */
+const PAGES = 4, PER_PAGE = 8, STEP = 60;
 const STORE = 'kotodama-workshop-v2';
-const LIST_STEP = 150;
-
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const norm = s => String(s || '').toUpperCase().replace(/[^A-Z]/g, '');
-const numOrNull = v => (v === '' || v == null || isNaN(Number(v))) ? null : Number(v);
-const signed = n => n == null ? '?' : (n > 0 ? '+' : n < 0 ? '−' : '±') + Math.abs(n);
-const has = (o, k) => o != null && Object.prototype.hasOwnProperty.call(o, k) && o[k] !== undefined;
+const signed = n => (n > 0 ? '+' : n < 0 ? '−' : '±') + Math.abs(n);
+const cap = s => s[0].toUpperCase() + s.slice(1);
+const lower = s => s[0].toLowerCase() + s.slice(1);
 
-const ELEMENTS = ['fire', 'water', 'wind', 'lightning', 'light', 'dark'];
-const OPPOSITE = { fire: 'water', water: 'fire', wind: 'lightning', lightning: 'wind', light: 'dark', dark: 'light' };
-const EL_LABEL = { fire: 'Fire', water: 'Water', wind: 'Wind', lightning: 'Lightning', light: 'Light', dark: 'Dark', void: 'Void', earth: 'Earth', none: '—' };
-const FIXED = new Set(['Lethal', 'Annihilator', 'Suicide annihilator', 'Suicide restorator', 'Unknown magic', 'Purifies pollution']);
-const RANGE_LOCKED = new Set(['Light damage, autoheal', 'Madness status', 'Cancel magical status', 'Auto-restore', 'Attack cannot fail',
-  'Absorbs HP', 'Absorbs MP', 'To escape a fight', 'Resurrection', 'Purifies pollution', '-']);
-const LEVEL_LABEL = ['weak', 'normal', 'strong'];
-const SRC = window.RUDRA_KNOWN.sources;
+/* ======================= describing results ======================= */
+const CORES = ['IG', 'AQU', 'TEO', 'TOU', 'SOA', 'SERE', 'NIHI', 'PRA', 'LEF'];
+const ELEMENTAL = CORES.slice(0, 6);
+const BASE = Object.fromEntries(CORES.map(c => [c, compute(c)]));
+const kindOf = r => r.kind & 0x3f;
 
-/* ======================= dictionary ======================= */
-
-function elementOf(desc) {
-  let m = desc.match(/^(Fire|Water|Wind|Lightning|Light|Dark)\b/);
-  if (m) return m[1].toLowerCase();
-  m = desc.match(/^Defense vs (\w+)/);
-  if (m) return m[1].toLowerCase();
-  if (desc === 'Void damage') return 'void';
-  if (desc === 'Earth damage') return 'earth';
-  return 'none';
-}
-function kindOf(desc) {
-  if (FIXED.has(desc)) return 'fixed';
-  if (desc === 'Restores HP') return 'heal';
-  if (/^(Fire|Water|Wind|Lightning|Light|Dark), \w+ status$/.test(desc) || desc === 'Light damage, autoheal') return 'status';
-  if (/ damage$/.test(desc)) return 'damage';
-  return 'support';
-}
-
-const WORDS = (() => {
-  const W = window.RUDRA_WORDS;
-  return W.rows.split(';').map(r => {
-    const [name, mp, d, anim, type, t] = r.split(',');
-    const desc = W.descs[+d], target = W.targets[+t];
-    const element = elementOf(desc), kind = kindOf(desc);
-    const a = +anim, ty = +type;
-    const rank = (kind === 'damage' || kind === 'status') && a < 64 && a % 8 <= 5 ? a % 8 : null;
-    return {
-      name, mp: +mp, desc, anim: a, type: ty, target, element, kind,
-      iel: ELEMENTS.includes(element) && kind !== 'support' ? element : 'none',
-      multi: /^(Multiple|Everyone)/.test(target),
-      everyone: target === 'Everyone',
-      rank, level: (ty >> 6) & 3,
-      rangeLocked: RANGE_LOCKED.has(desc) || target === 'Everyone' || kind === 'fixed',
-    };
-  });
-})();
-const MAP = new Map(WORDS.map(w => [w.name, w]));
-const MAX_WORD = Math.max(...WORDS.map(w => w.name.length));
-
-/* Reads a mantra the way the game does: from the end, longest word first. */
-function parse(str) {
-  const s = norm(str).slice(0, MAX_LETTERS);
-  const out = [];
-  let end = s.length;
-  while (end > 0) {
-    let found = null;
-    for (let len = Math.min(end, MAX_WORD); len >= 1; len--) {
-      const sub = s.slice(end - len, end);
-      if (MAP.has(sub)) { found = sub; break; }
+/* What the mantra does, from the game's effect id and its status/stat bits. */
+function effect(r) {
+  const [b0, , b2, b3, up, down] = r.bits;
+  const stat = b => ({ 1: 'Strength', 2: 'Dexterity', 4: 'Speed', 8: 'Spirit' }[b & 15] || 'Stat');
+  const strong = on => (on ? ' (strong)' : '');
+  switch (kindOf(r)) {
+    case 0x04: case 0x05: case 0x06: case 0x07: {
+      const status = { 1: 'burn', 2: 'freeze', 4: 'shock', 8: 'float', 16: 'auto-heal' }[b0];
+      return (r.el ? `${cap(EL[r.el])} damage` : 'Void damage') + (status ? ` + ${status}` : '');
     }
-    if (!found) found = s[end - 1];
-    out.unshift({ name: found, start: end - found.length });
-    end -= found.length;
+    case 0x09: case 0x0a: return 'Earth damage';
+    case 0x0b: return 'Huge damage, caster falls';
+    case 0x0c: return 'Instant death';
+    case 0x0d: return 'Banishes (no EXP or money)';
+    case 0x0e:
+      if (b0 & 64) return 'Berserk';
+      if (b2 & 1) return 'Physical attacks always hit';
+      if (b2 & 2) return 'Attacks always critical';
+      if (b3 & 2) return 'Invincible';
+      return 'Support';
+    case 0x0f: return `${stat(up)} up${strong(b2 & 0xa0 || b3 & 0x80)}`;
+    case 0x10: return `${stat(down)} down${strong(b2 & 0x50 || b3 & 0x40)}`;
+    case 0x11: return 'Revives';
+    case 0x12: return 'Auto-revive';
+    case 0x13: case 0x1b: return 'Restores HP';
+    case 0x14: return `Defense up${strong(b3 & 0x20)}`;
+    case 0x15: return `Defense down${strong(b3 & 0x10)}`;
+    case 0x16: return b3 & 4 ? 'Blocks one mantra' : r.el ? `Magic defense up, halves ${EL[r.el]}` : 'Magic defense up';
+    case 0x17: return 'Magic defense down';
+    case 0x18: return 'Absorbs HP';
+    case 0x19: return 'Absorbs MP';
+    case 0x1a: return 'Huge heal, caster falls';
+    case 0x1c: return 'Cures status';
+    case 0x1d: return 'Cancels status and stat changes';
+    case 0x1e: return 'Cures pollution';
+    case 0x1f: return 'Escape';
+    case 0x20: return 'Random effect';
+    default: return 'No known effect';
   }
+}
+function targets(t) {
+  const n = t & 3;
+  if (n === 0) return 'Everyone';
+  if (n === 3) return 'Random';
+  // bits 2-3: 1x = only enemies, 01 = only allies, both = any (defaults to enemies), none = any (defaults to allies)
+  const ally = !(t & 8);
+  return n === 1 ? (ally ? 'One ally' : 'One enemy') : (ally ? 'All allies' : 'All enemies');
+}
+const isDamage = r => [4, 5, 6, 7, 9, 10].includes(kindOf(r));
+const isHeal = r => [0x13, 0x1b].includes(kindOf(r));
+const hasPower = r => isDamage(r) || isHeal(r) || [0x0b, 0x11, 0x18, 0x19, 0x1a].includes(kindOf(r));
+const plainDamage = r => kindOf(r) === 4 && !r.bits.some(x => x);
+const sameEffect = (a, b) => a.kind === b.kind && a.el === b.el && a.bits.join() === b.bits.join();
+const elClass = r => isHeal(r) ? 'heal' : [9, 10].includes(kindOf(r)) ? 'earth' : isDamage(r) ? (r.el ? EL[r.el] : 'void') : 'support';
+/* "Nature" mantras are halved until that part of the world is purified; changing the element lifts it */
+function nature(r) {
+  return { 0x06: r.el === 16 && 'sky', 0x07: r.el === 2 && 'sea', 0x0a: !r.el && 'earth', 0x13: 'sky' }[kindOf(r)] || '';
+}
+
+/* ======================= components ======================= */
+/* A component id is a word ("KAA") or a pair around a core ("GRAN~NA"). */
+const RANK_SUFFIXES = ['LUS', 'TOME', 'REX', 'TIO', 'TEUM', 'NA', 'MEL', 'RANDE', 'NATES'];
+const PAIRS = ['LAR~MEL', 'GRAN~NA'];
+/* Dictionary words that are really core + affix: IGLUS -> IG, LUS */
+const FRAME_WORDS = new Map();
+for (const f of [...RANK_SUFFIXES.map(s => '~' + s), ...PAIRS]) for (const c of CORES) {
+  const [a, b] = f.split('~'), w = a + c + b;
+  if (w.length <= MAX_LETTERS && lookup(w)) FRAME_WORDS.set(w, { pieces: [a, c, b].filter(Boolean), core: c, frame: f });
+}
+
+/* Compare core+affix with the bare core over the six elemental cores; keep what most agree on. */
+function consistency(make) {
+  const groups = new Map();
+  for (const c of ELEMENTAL) {
+    const s = make(c);
+    if (s.length > MAX_LETTERS) continue;
+    const r = compute(s), own = r.el === BASE[c].el;
+    const key = [own ? 'own' : r.el, r.kind, r.bits, r.mp, r.power, r.t].join('|');
+    if (!groups.has(key)) groups.set(key, { r, own, cores: [] });
+    groups.get(key).cores.push(c);
+  }
+  let best = null;
+  for (const g of groups.values()) if (!best || g.cores.length > best.cores.length) best = g;
+  if (!best) return null;
+  return {
+    n: best.cores.length, own: best.own, r: best.r,
+    dmp: best.r.mp - BASE.IG.mp, dpow: best.r.power - BASE.IG.power,   // all six cores start at 1 MP, power 10
+    except: ELEMENTAL.filter(c => make(c).length <= MAX_LETTERS && !best.cores.includes(c)),
+  };
+}
+
+const lists = {};
+function catalog(type) {
+  if (lists[type]) return lists[type];
+  const affix = (id, make, rank) => { const c = consistency(make); return c && (rank || c.n >= 4) ? { id, type, c, mp: c.dmp, power: c.dpow, rank } : null; };
+  let out;
+  if (type === 'core') out = CORES.map(id => ({ id, type, r: BASE[id], mp: BASE[id].mp, power: BASE[id].power }));
+  else if (type === 'word') out = K.WORDS.map(w => { const r = compute(w.name); return { id: w.name, type, r, mp: r.mp, power: hasPower(r) ? r.power : 0 }; });
+  else if (type === 'prefix') out = K.WORDS.filter(w => w.name.length <= MAX_LETTERS - 2).map(w => { const p = K.PRES[w.pre]; return { id: w.name, type, p, w: K.ROOTS[w.root], mp: p.mp, power: p.power }; });
+  else if (type === 'suffix') out = K.WORDS.filter(w => w.name.length <= MAX_LETTERS - 2 && !CORES.includes(w.name) && !FRAME_WORDS.has(w.name)).map(w => affix(w.name, c => c + w.name, RANK_SUFFIXES.includes(w.name))).filter(Boolean);
+  else out = PAIRS.map(id => { const [a, b] = id.split('~'); return affix(id, c => a + c + b, true); });
+  // rank affixes that aren't dictionary words on their own (they only exist glued to a core)
+  if (type === 'suffix') for (const s of RANK_SUFFIXES) if (!out.some(x => x.id === s)) out.push(affix(s, c => c + s, true));
+  return (lists[type] = out);
+}
+
+function prefixText(it) {
+  const { p, w } = it, f = p.flags, out = [`${signed(p.mp)} MP`, f & 2 ? `sets power to ${w[8]}, then ${signed(p.power)}` : `${signed(p.power)} power`];
+  const r = { kind: w[13], bits: Array.from(w.slice(2, 8)), el: w[1] };
+  if (f & 8) out.push(['hits everyone', 'single target', 'all targets', 'random target'][w[11] & 3]);
+  if (f & 16) out.push(`resets MP to ${w[12]} first`);
+  if (f & 1 && !plainDamage(r)) out.push(`turns it into: ${lower(effect(r))}`);
+  else if (f & 4) out.push(`turns it ${w[1] ? EL[w[1]] : 'void'}`);
+  else if (w[1]) out.push(`${EL[w[1]]} word`);
+  return out.join(' · ');
+}
+function affixText(it) {
+  const { r, own, dmp, dpow, except } = it.c, out = [`${signed(dmp)} MP`];
+  if (hasPower(r)) out.push(`${signed(dpow)} power`);
+  out.push(targets(r.t).toLowerCase());
+  if (kindOf(r) === 0x16 && own) out.push("magic defense up, halves the core's element");
+  else if (!plainDamage(r)) out.push(lower(effect(r)));
+  else if (!own) out.push(`becomes ${r.el ? EL[r.el] : 'void'}`);
+  if (except.length) out.push(`differs with ${except.join(', ')}`);
+  return out.join(' · ');
+}
+const wordText = r => `${r.mp} MP · ${effect(r)} · ${targets(r.t).toLowerCase()}${hasPower(r) ? ` · power ${r.power}` : ''}`;
+const itemText = it => it.type === 'prefix' ? prefixText(it) : it.c ? affixText(it) : wordText(it.r);
+
+/* Splits a mantra the way a player thinks of it: KAA + IG + LUS */
+function pieces(str) {
+  const out = [];
+  for (const e of K.parse(str)) {
+    const f = FRAME_WORDS.get(e.name);
+    (f ? f.pieces : [e.name]).forEach(name => out.push({ name }));
+  }
+  let core = -1;
+  out.forEach((p, i) => { if (CORES.includes(p.name)) core = i; });
+  if (core < 0) core = out.length - 1;
+  out.forEach((p, i) => { p.role = i < core ? 'prefix' : i === core ? 'core' : 'suffix'; });
   return out;
 }
+/* Component ids used by a mantra */
+function poolIds(str) {
+  const ids = K.parse(str).flatMap(e => {
+    const f = FRAME_WORDS.get(e.name);
+    return !f ? [e.name] : f.frame[0] === '~' ? f.pieces : [f.core, f.frame];
+  });
+  return [...new Set(ids)];
+}
+/* The mantra you'd get by adding a component to the current one */
+function withItem(it, cur) {
+  if (it.type === 'prefix') return it.id + cur;
+  if (it.type === 'suffix') return cur + it.id;
+  if (it.type === 'pair') { const [a, b] = it.id.split('~'); return a + cur + b; }
+  if (it.type === 'word') return it.id;
+  const ps = pieces(cur), i = ps.findIndex(p => p.role === 'core' && CORES.includes(p.name));
+  return i < 0 ? cur + it.id : ps.map((p, j) => (j === i ? it.id : p.name)).join('');
+}
+const show = (id, type) => type === 'suffix' ? '…' + id : type === 'prefix' ? id + '…' : id.replace('~', '…');
 
 /* ======================= state ======================= */
-
-function defaultState() {
-  return {
-    tab: 'builder', mode: 'all', current: '', label: '', int: '',
-    pool: {}, found: {}, measured: {},
-    grimoire: Array(PAGES * PER_PAGE).fill(null), page: 0,
-  };
-}
+const obj = x => (x && typeof x === 'object' && !Array.isArray(x) ? { ...x } : {});
 function sanitize(s) {
-  const d = defaultState();
-  const o = { ...d, ...(s && typeof s === 'object' ? s : {}) };
-  for (const k of ['pool', 'found', 'measured'])
-    if (!o[k] || typeof o[k] !== 'object' || Array.isArray(o[k])) o[k] = {};
-  const g = Array.isArray(o.grimoire) ? o.grimoire : [];
-  o.grimoire = Array.from({ length: PAGES * PER_PAGE }, (_, i) =>
-    g[i] && typeof g[i].mantra === 'string' && norm(g[i].mantra) ? { mantra: norm(g[i].mantra).slice(0, MAX_LETTERS), label: String(g[i].label || '') } : null);
-  o.current = norm(o.current).slice(0, MAX_LETTERS);
-  o.label = String(o.label || '');
-  o.int = numOrNull(o.int) ?? '';
-  if (!['all', 'pool'].includes(o.mode)) o.mode = 'all';
-  o.page = Math.min(PAGES - 1, Math.max(0, o.page | 0));
-  return o;
-}
-function loadState() {
-  try { const raw = localStorage.getItem(STORE); if (raw) return sanitize(JSON.parse(raw)); } catch (e) { /* ignore */ }
-  return defaultState();
-}
-let state = loadState();
-const save = () => { try { localStorage.setItem(STORE, JSON.stringify(state)); } catch (e) { toast('Could not save to this browser.'); } };
-const inPool = name => !!state.pool[name];
-const poolSize = () => Object.keys(state.pool).filter(k => MAP.has(k)).length;
-
-/* ======================= prefix / root data ======================= */
-
-function prefixInfo(name) {
-  const w = MAP.get(name);
-  const k = window.RUDRA_KNOWN.prefix[name] || {};
-  const u = state.measured[name] || {};
-  const pick = (f, dflt, dsrc) => has(u, f) ? { v: u[f], src: 'user' } : has(k, f) ? { v: k[f], src: k.src } : { v: dflt, src: dsrc };
-  const el = w ? w.iel : 'none';
+  s = obj(s);
+  const pool = {}, g = Array.isArray(s.grimoire) ? s.grimoire : [];
+  for (const id of Object.keys(obj(s.pool))) if (/^[A-Z]+(~[A-Z]+)?$/.test(id)) {
+    pool[id] = true;
+    // older saves stored whole words such as IGLUS: unlock their parts too, once
+    if (s.v !== 3 && FRAME_WORDS.has(id)) poolIds(id).forEach(x => { pool[x] = true; });
+  }
   return {
-    mp: pick('mp', null, 'unknown'),
-    power: pick('power', null, 'unknown'),
-    element: pick('element', el, 'assumed'),
-    grant: pick('grant', el !== 'none', 'assumed'),
-    range: pick('range', w ? (w.multi ? 'multi' : 'single') : null, 'assumed'),
-    effect: k.effect || null,
-    note: k.note || '',
+    v: 3, tab: s.tab || 'builder', current: norm(s.current), label: String(s.label || ''),
+    int: s.int === '' || s.int == null || isNaN(+s.int) ? '' : +s.int,
+    pool, found: obj(s.found), measured: obj(s.measured),   // measured: from the old Lab, kept but unused
+    grimoire: Array.from({ length: PAGES * PER_PAGE }, (_, i) => (g[i] && norm(g[i].mantra) ? { mantra: norm(g[i].mantra), label: String(g[i].label || '') } : null)),
+    page: Math.min(PAGES - 1, Math.max(0, s.page | 0)),
   };
 }
-function rootPower(name) {
-  const u = state.measured[name];
-  if (u && has(u, 'rootPower')) return { v: u.rootPower, src: 'user' };
-  const k = window.RUDRA_KNOWN.root[name];
-  if (k) return { v: k.power, src: k.src };
-  return { v: null, src: 'unknown' };
-}
-const prefixKnown = name => { const p = prefixInfo(name); return p.mp.v != null || p.power.v != null; };
+let state;
+try { state = sanitize(JSON.parse(localStorage.getItem(STORE) || 'null')); } catch (e) { state = sanitize(null); }
+const save = () => { try { localStorage.setItem(STORE, JSON.stringify(state)); } catch (e) { toast('Could not save to this browser.'); } };
+const inPool = id => !!state.pool[id];
+const setPool = (id, on) => { if (on) state.pool[id] = true; else delete state.pool[id]; };
+const poolSize = () => Object.keys(state.pool).length;
 
-/* ======================= calculation ======================= */
+/* List settings. The Builder always opens on "My pool". */
+const pick = { type: 'core', src: 'pool', q: '', sort: 'power', shown: STEP };
 
-function compute(mantra) {
-  const parts = parse(mantra);
-  if (!parts.length) return null;
-  const root = MAP.get(parts[parts.length - 1].name);
-  const rp = rootPower(root.name);
-  const st = {
-    mp: root.mp, pa: rp.v == null ? 1 : 0, pb: rp.v == null ? 0 : rp.v,
-    iel: root.iel, element: root.element, multi: root.multi, kind: root.kind,
-    fixed: root.kind === 'fixed', rangeLocked: root.rangeLocked, lethal: false,
-  };
-  const mpUnknown = [], powerUnknown = [], rangeAssumed = [], elementAssumed = [], repeated = [];
-  const counts = {};
-  const snap = () => ({ mp: st.mp, power: fmtPower(st.pa, st.pb, powerUnknown.length > 0), element: st.element, multi: st.multi });
-  const steps = [{ name: root.name, role: 'Root', what: rootLabel(root), ...snap() }];
-
-  for (let i = parts.length - 2; i >= 0; i--) {
-    const name = parts[i].name;
-    const info = prefixInfo(name);
-    if (st.fixed) { steps.push({ name, role: 'Prefix', what: 'Ignored: the effect is fixed', ignored: true, ...snap() }); continue; }
-
-    if (info.mp.v == null) mpUnknown.push(name); else st.mp += info.mp.v;
-
-    const pe = info.element.v, ce = st.iel;
-    const pattern = (ce === 'none' || pe === 'none') ? 4 : pe === ce ? 1 : OPPOSITE[pe] === ce ? 2 : 3;
-    const P = info.power.v;
-    let what;
-    if (pattern === 2) {
-      st.pa /= 2; st.pb = st.pa === 0 ? Math.floor(st.pb / 2) : st.pb / 2;
-      what = `Opposite element: power halved`;
-    } else {
-      const add = P == null ? null : pattern === 3 ? Math.trunc(P / 2) : P;
-      if (add == null) powerUnknown.push(name); else st.pb += add;
-      what = pattern === 1 ? `Same element: ${signed(add)} power`
-        : pattern === 3 ? `Other element: half power (${signed(add)})`
-        : `${signed(add)} power`;
-    }
-    counts[name] = (counts[name] || 0) + 1;
-    if (counts[name] > 1) {
-      st.pa /= 2; st.pb = st.pa === 0 ? Math.floor(st.pb / 2) : st.pb / 2;
-      what += ', repeated word: power halved';
-      if (!repeated.includes(name)) repeated.push(name);
-    }
-    if (st.pa === 0 && st.pb < 0) st.pb = 0;
-
-    if (pattern >= 3) {
-      if (info.range.v && !st.rangeLocked) {
-        const m = info.range.v === 'multi';
-        if (info.range.src === 'assumed') rangeAssumed.push(name);
-        if (m !== st.multi) { st.multi = m; what += m ? ', hits multiple' : ', single target'; }
-      }
-      if (info.grant.v && pe !== 'none' && pe !== st.iel) {
-        if (info.grant.src === 'assumed' || info.element.src === 'assumed') elementAssumed.push(name);
-        if (st.kind !== 'heal') { st.iel = pe; st.element = pe; what += `, becomes ${EL_LABEL[pe].toLowerCase()}`; }
-      }
-    }
-    if (info.effect === 'lethal') { st.lethal = true; st.fixed = true; what += ', adds instant death'; }
-    steps.push({ name, role: 'Prefix', what, pattern, ...snap() });
-  }
-
-  const r = {
-    parts, root, steps, mpUnknown, powerUnknown, rangeAssumed, elementAssumed, repeated,
-    mp: Math.max(1, st.mp), mpRaw: st.mp, pa: st.pa, pb: st.pb,
-    element: st.element, multi: st.multi, lethal: st.lethal, kind: st.kind,
-    letters: parts.reduce((n, p) => n + p.name.length, 0),
-  };
-  r.mpText = (mpUnknown.length ? `${r.mp} + ?` : String(r.mp));
-  r.powerText = r.kind === 'fixed' || r.lethal ? '—' : fmtPower(r.pa, r.pb, powerUnknown.length > 0);
-  r.targetText = targetText(r);
-  r.effectText = effectText(r);
-  r.warnings = warnings(r);
-  return r;
-}
-
-function fmtPower(pa, pb, unknownBits) {
-  let s;
-  if (pa === 0) s = String(Math.max(0, Math.floor(pb)));
-  else {
-    const b = Math.round(pb * 10) / 10;
-    s = (pa === 1 ? 'R' : `R/${Math.round(1 / pa)}`) + (b ? ` ${b > 0 ? '+' : '−'} ${Math.abs(b)}` : '');
-  }
-  return unknownBits ? s + ' + ?' : s;
-}
-function rootLabel(w) {
-  return `${w.desc} · ${w.mp} MP · ${w.multi ? 'multiple' : 'single'}${w.rank != null ? ` · rank ${w.rank}, ${LEVEL_LABEL[w.level]}` : ''}`;
-}
-function targetText(r) {
-  const t = r.root.target;
-  if (r.root.everyone) return 'Everyone (both sides)';
-  const side = /Party/.test(t) ? ' ally' : /Enemy/.test(t) ? ' enemy' : '';
-  if (r.multi) return side ? `All${side === ' ally' ? ' allies' : ' enemies'}` : 'Multiple';
-  return side ? `One${side}` : 'Single';
-}
-function effectText(r) {
-  if (r.lethal) return 'Instant death';
-  const w = r.root;
-  if (r.kind === 'damage') return `${EL_LABEL[r.element] || 'Void'} damage`;
-  if (r.kind === 'heal') return 'Restores HP';
-  if (w.desc === 'Magic defense up' && ELEMENTS.includes(r.element)) return `Magic defense up + halves ${EL_LABEL[r.element].toLowerCase()} damage`;
-  if (r.kind === 'status' && r.element !== w.element && ELEMENTS.includes(r.element)) return `${EL_LABEL[r.element]} damage (${w.desc.split(', ')[1]})`;
-  return w.desc;
-}
-function warnings(r) {
-  const out = [];
-  for (const k of ['mpUnknown', 'powerUnknown', 'rangeAssumed', 'elementAssumed']) r[k] = [...new Set(r[k])];
-  if (r.root.kind === 'fixed' && r.parts.length > 1) out.push(`${r.root.name} has a fixed effect: the prefixes do nothing, not even change the MP.`);
-  if (r.mpUnknown.length) out.push(`Prefix MP unknown for ${r.mpUnknown.join(', ')}. Measure it in the Lab (takes seconds: just enscribe it).`);
-  if (r.powerUnknown.length && r.kind !== 'fixed') out.push(`Prefix power unknown for ${r.powerUnknown.join(', ')}.`);
-  if (r.pa !== 0 && r.kind !== 'fixed' && !r.lethal) out.push(`R = ${r.root.name}'s own power, which isn't known.`);
-  if (r.rangeAssumed.length) out.push(`Targets are a guess: ${r.rangeAssumed.join(', ')} assumed to set targets like ${r.rangeAssumed.length > 1 ? 'they do' : 'it does'} as a root.`);
-  if (r.elementAssumed.length) out.push(`Element is a guess: ${r.elementAssumed.join(', ')} assumed to pass on ${r.elementAssumed.length > 1 ? 'their' : 'its'} element.`);
-  if (r.repeated.length) out.push(`${r.repeated.join(', ')} appears more than once: each repeat halves the power.`);
-  if (r.mpRaw < 1 && !r.mpUnknown.length) out.push('MP would go below 1, so it costs 1.');
-  return out;
-}
-
-/* ======================= rendering helpers ======================= */
-
-function mpTag(n) { return n == null ? '?' : signed(n); }
-function wordLine(w) {
-  return `${w.mp} MP · ${esc(w.desc)} · ${w.multi ? 'multiple' : 'single'}${w.rank != null ? ` · rank ${w.rank}` : ''}`;
-}
-function prefixLine(name) {
-  const p = prefixInfo(name);
-  if (p.mp.v == null && p.power.v == null) return '<span class="muted">prefix: not measured</span>';
-  const bits = [`${mpTag(p.mp.v)} MP`, `${mpTag(p.power.v)} power`];
-  if (p.range.src !== 'assumed' && p.range.v) bits.push(p.range.v === 'multi' ? 'makes multiple' : 'makes single');
-  if (p.effect === 'lethal') bits.push('instant death');
-  return `prefix: ${bits.join(' · ')}`;
-}
-function segClass(i, n) { return i === n - 1 ? 'root' : (i % 2 ? 'pre-b' : 'pre-a'); }
-
+/* ======================= toast ======================= */
 let toastTimer = null;
-function toast(msg, actionLabel, action) {
+function toast(msg, label, action) {
   const t = $('#toast');
-  t.innerHTML = `<span>${esc(msg)}</span>${actionLabel ? `<button type="button">${esc(actionLabel)}</button>` : ''}`;
+  t.innerHTML = `<span>${esc(msg)}</span>${label ? `<button type="button">${esc(label)}</button>` : ''}`;
   t.hidden = false;
-  if (actionLabel) $('button', t).onclick = () => { action(); t.hidden = true; };
+  if (label) $('button', t).onclick = () => { action(); t.hidden = true; };
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.hidden = true; }, actionLabel ? 6000 : 3000);
+  toastTimer = setTimeout(() => { t.hidden = true; }, label ? 6000 : 3000);
 }
 
 /* ======================= tabs ======================= */
-
-const TABS = ['builder', 'grimoire', 'dictionary', 'lab', 'help'];
+const DRAW = { builder: renderBuilder, grimoire: renderGrimoire, help: () => {} };
 function showTab(name) {
-  if (!TABS.includes(name)) name = 'builder';
-  state.tab = name; save();
-  $$('.tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
-  $$('.tab').forEach(s => s.classList.toggle('active', s.id === 'tab-' + name));
+  state.tab = DRAW[name] ? name : 'builder'; save();
+  $$('.tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === state.tab));
+  $$('.tab').forEach(s => s.classList.toggle('active', s.id === 'tab-' + state.tab));
   render();
 }
-function render() {
-  ({ builder: renderBuilder, grimoire: renderGrimoire, dictionary: renderDictionary, lab: renderLab, help: () => {} })[state.tab]();
+function render() { DRAW[state.tab](); }
+
+/* ======================= lists ======================= */
+function order(list, o) {
+  if (o.type === 'core') return list;
+  const byName = (a, b) => a.id.length - b.id.length || a.id.localeCompare(b.id);
+  return list.slice().sort({
+    power: (a, b) => (b.rank ? 1 : 0) - (a.rank ? 1 : 0) || (a.rank ? a.mp - b.mp : b.power - a.power) || a.mp - b.mp || byName(a, b),
+    mp: (a, b) => a.mp - b.mp || b.power - a.power || byName(a, b),
+    len: byName,
+    name: (a, b) => a.id.localeCompare(b.id),
+  }[o.sort]);
+}
+function filtered(o) {
+  const q = o.q.trim().toLowerCase(), nq = norm(o.q);
+  const list = catalog(o.type).filter(it => o.src === 'all' || (o.src === 'pool') === inPool(it.id));
+  if (!q) return order(list, o);
+  const rank = [[], [], []];
+  for (const it of list) {
+    const h = nq && it.id.startsWith(nq) ? 0 : nq && it.id.includes(nq) ? 1 : itemText(it).toLowerCase().includes(q) ? 2 : -1;
+    if (h >= 0) rank[h].push(it);
+  }
+  return rank.flatMap(x => order(x, o));
+}
+/* Colour rule: element hues mean the element; the two pinks mean prefix and suffix. A pair is half of each. */
+const mantraClass = s => 'el-' + elClass(compute(s));
+const nameClass = it => it.r ? 'el-' + elClass(it.r) : 'tag r-' + it.type;
+const partClass = p => `part r-${p.role}${p.role === 'core' ? ' ' + mantraClass(p.name) : ''}`;
+function nameHtml(id, type) {
+  if (!id.includes('~')) return show(id, type);
+  const [a, b] = id.split('~');
+  return `<span class="r-prefix">${a}</span>…<span class="r-suffix">${b}</span>`;
+}
+function syncControls(root, o) {
+  $$('[data-type]', root).forEach(b => b.classList.toggle('active', b.dataset.type === o.type));
+  $$('[data-src]', root).forEach(b => b.classList.toggle('active', b.dataset.src === o.src));
+  $('.sort', root).value = o.sort;
 }
 
 /* ======================= builder ======================= */
-
 function setMantra(s) {
-  state.current = norm(s).slice(0, MAX_LETTERS);
-  save(); renderBuilder();
+  if (s.length > MAX_LETTERS) { toast(`${s} is longer than ${MAX_LETTERS} letters.`); return; }
+  state.current = norm(s); save(); renderBuilder();
 }
-
 function renderBuilder() {
-  const inp = $('#mantraIn');
-  if (inp.value !== state.current) inp.value = state.current;
+  const inp = $('#mantraIn'), cur = state.current, ps = pieces(cur);
+  if (inp.value !== cur) inp.value = cur;
   if (document.activeElement !== $('#labelIn')) $('#labelIn').value = state.label;
-  $$('#modeSeg button').forEach(b => b.classList.toggle('active', b.dataset.mode === state.mode));
-  $('#poolCount').textContent = `(${poolSize()})`;
-
-  const r = state.current ? compute(state.current) : null;
-  const parts = r ? r.parts : [];
-
-  // letter boxes
-  let html = '';
-  const segOf = [];
-  parts.forEach((p, i) => { for (const ch of p.name) segOf.push({ ch, cls: segClass(i, parts.length) }); });
-  for (let i = 0; i < MAX_LETTERS; i++) {
-    const l = segOf[i];
-    html += l ? `<span class="box ${l.cls}">${l.ch}</span>` : '<span class="box"></span>';
-  }
-  $('#letters').innerHTML = html;
-
-  // chips
-  $('#chips').innerHTML = parts.map((p, i) => {
-    const w = MAP.get(p.name);
-    const isRoot = i === parts.length - 1;
-    const pi = isRoot ? null : prefixInfo(p.name);
-    const sub = isRoot ? `root · ${w.mp} MP` : `prefix · ${mpTag(pi.mp.v)} MP`;
-    return `<span class="chip ${segClass(i, parts.length)}${inPool(p.name) ? '' : ' notpool'}">
-      <button type="button" class="chip-main" data-word="${p.name}" title="Details">${p.name}<small>${sub}</small></button>
-      <button type="button" class="chip-x" data-remove="${i}" aria-label="Remove ${p.name}">×</button></span>`;
-  }).join('') + (parts.length ? `<span class="muted small readnote">Read right to left: the last word is the root.</span>` : '');
-
+  const letters = ps.flatMap(p => [...p.name].map(ch => `<span class="box ${partClass(p)}">${ch}</span>`));
+  while (letters.length < MAX_LETTERS) letters.push('<span class="box"></span>');
+  $('#letters').innerHTML = letters.join('');
+  $('#chips').innerHTML = ps.map((p, i) => `<span class="chip ${partClass(p)}"><button type="button" class="chip-main" data-info="${p.name}" data-role="${p.role}">${p.name}<small>${p.role}</small></button><button type="button" class="chip-x" data-remove="${i}" aria-label="Remove ${p.name}">×</button></span>`).join('');
+  renderResult();
   renderPicker();
-  renderResult(r);
 }
-
-function renderResult(r) {
-  const box = $('#result');
-  if (!r) {
-    box.innerHTML = `<p class="muted">Type a mantra above, or add words from the list. The game reads it from the end, taking the longest word it knows each time.</p>`;
-    return;
-  }
-  const notPool = r.parts.filter(p => !inPool(p.name)).map(p => p.name);
-  const intVal = numOrNull(state.int);
-  let dmg = '';
-  if (r.pa === 0 && !r.powerUnknown.length && r.kind !== 'fixed' && !r.lethal && (r.kind === 'damage' || r.kind === 'status')) {
-    const mult = r.multi && !r.root.everyone ? 0.75 : 1;
-    const base = (intVal ?? 0) + 4 * r.pb;
-    dmg = intVal != null
-      ? `≈ ${Math.floor(base * mult)} before the target's magic defense and elements`
-      : `≈ (INT + ${4 * r.pb})${mult !== 1 ? ' × 0.75' : ''} before magic defense and elements`;
-  } else if (r.kind === 'heal' && r.pa === 0 && !r.powerUnknown.length) {
-    dmg = `heals kindness + ${r.pb}`;
-  }
-  box.innerHTML = `
-    <div class="word">${r.parts.map((p, i) => `<span class="${segClass(i, r.parts.length)}">${p.name}</span>`).join('<span class="sep">·</span>')}</div>
-    <div class="stats">
-      <div><span>MP</span><b>${esc(r.mpText)}</b></div>
-      <div><span>Power</span><b>${esc(r.powerText)}</b></div>
-      <div><span>Targets</span><b>${esc(r.targetText)}${r.rangeAssumed.length ? '<i class="q">?</i>' : ''}</b></div>
-      <div><span>Effect</span><b>${esc(r.effectText)}${r.elementAssumed.length ? '<i class="q">?</i>' : ''}</b></div>
-    </div>
-    ${dmg ? `<p class="desc">Damage: ${esc(dmg)}. <label class="intl">Caster INT <input id="intIn" type="number" inputmode="numeric" value="${esc(state.int)}" placeholder="?"></label></p>` : ''}
-    ${r.warnings.length ? `<ul class="warnings">${r.warnings.map(w => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}
-    <details class="breakdown" open><summary>Step by step (the order the game applies them)</summary>
-      <table><thead><tr><th>Word</th><th>What it does</th><th class="num">MP</th><th class="num">Power</th><th>Result</th></tr></thead><tbody>
-      ${r.steps.map(s => `<tr class="${s.ignored ? 'ign' : ''}"><td class="mono">${s.name}<small>${s.role}</small></td><td>${esc(s.what)}</td><td class="num">${s.mp}${r.mpUnknown.includes(s.name) ? '+?' : ''}</td><td class="num">${esc(s.power)}</td><td>${esc(EL_LABEL[s.element] || s.element)} · ${s.multi ? 'multi' : 'single'}</td></tr>`).join('')}
-      </tbody></table>
-    </details>
-    ${notPool.length ? `<p class="row-actions"><button type="button" id="poolAdd">Add ${esc(notPool.join(', '))} to my pool</button></p>` : ''}`;
-}
-
-let pickQ = '';
-function searchWords(q, { limit = 40, poolOnly = false } = {}) {
-  const nq = norm(q), lq = q.trim().toLowerCase();
-  let list = WORDS.filter(w => !poolOnly || inPool(w.name));
-  if (!lq) return list.slice(0, limit);
-  const a = [], b = [], c = [];
-  for (const w of list) {
-    if (nq && w.name.startsWith(nq)) a.push(w);
-    else if (nq && w.name.includes(nq)) b.push(w);
-    else if (w.desc.toLowerCase().includes(lq) || (EL_LABEL[w.element] || '').toLowerCase() === lq) c.push(w);
-  }
-  a.sort((x, y) => x.name.length - y.name.length || x.name.localeCompare(y.name));
-  return [...a, ...b, ...c].slice(0, limit);
-}
+const INTRO = {
+  core: 'The nine basic words: six elements, void, earth and healing.',
+  prefix: 'Every dictionary word can go in front of a mantra. If its element is unrelated to the mantra’s, it gives half its power; if it’s the opposite, it halves the mantra instead.',
+  suffix: 'Words that change the elemental cores in the same way, compared with the bare core. The nine rank suffixes are listed first when sorted by rank.',
+  pair: 'Pairs that work as a set around a core, such as GRAN + IG + NA. Each half alone does something else.',
+  word: 'Every word in the game’s dictionary, with what it does alone or at the end of a mantra.',
+};
 function renderPicker() {
-  const poolOnly = state.mode === 'pool';
-  const list = searchWords(pickQ, { poolOnly });
-  const room = MAX_LETTERS - state.current.length;
-  $('#pickList').innerHTML = list.length ? list.map(w => `
-    <div class="pick">
-      <button type="button" class="pick-name" data-word="${w.name}">${w.name}</button>
-      <div class="pick-info"><div>${wordLine(w)}</div><div class="small">${prefixLine(w.name)}</div></div>
-      <div class="pick-btns">
-        <button type="button" data-front="${w.name}" ${w.name.length > room ? 'disabled' : ''} title="Add in front (as a prefix)">+ front</button>
-        <button type="button" data-end="${w.name}" ${w.name.length > room ? 'disabled' : ''} title="Add at the end (becomes the root)">+ end</button>
-      </div>
-    </div>`).join('')
-    : `<p class="muted">${poolOnly ? 'No words in your pool match. Switch to "All words", or add words from the Dictionary.' : 'No words match.'}</p>`;
+  syncControls($('#picker'), pick);
+  $('#poolCount').textContent = `(${poolSize()})`;
+  const list = filtered(pick), cur = state.current;
+  $('#pickIntro').textContent = INTRO[pick.type];
+  $('#pickSummary').textContent = `${list.length} of ${catalog(pick.type).length}`;
+  $('#pickList').innerHTML = list.slice(0, pick.shown).map(it => {
+    const s = withItem(it, cur), over = s.length > MAX_LETTERS;
+    const preview = !cur || it.type === 'word' || s === cur ? '' : over
+      ? `<div class="prev">too long (${s.length} letters)</div>`
+      : `<div class="prev">→ <b class="${mantraClass(s)}">${s}</b> ${esc(wordText(compute(s)))}</div>`;
+    const verb = it.type === 'word' ? 'Use' : it.type === 'core' && pieces(cur).some(p => CORES.includes(p.name)) ? 'Swap' : 'Add';
+    return `<div class="pick${inPool(it.id) ? ' in' : ''}"><label class="check"><input type="checkbox" data-pool="${it.id}" ${inPool(it.id) ? 'checked' : ''}><span class="sr">${show(it.id, it.type)} in my pool</span></label>
+      <button type="button" class="pick-name ${nameClass(it)}" data-info="${it.id}" data-role="${it.type}">${nameHtml(it.id, it.type)}</button>
+      <div class="pick-info"><div>${esc(itemText(it))}</div>${state.found[it.id] ? `<div class="found">found: ${esc(state.found[it.id])}</div>` : ''}${preview}</div>
+      <button type="button" class="add" data-add="${it.id}" ${over ? 'disabled' : ''}>${verb}</button></div>`;
+  }).join('') || `<p class="muted">${pick.src !== 'pool' || pick.q ? 'Nothing matches.' : 'Nothing of this kind in your pool yet. Type a mantra you know and add its parts, or switch to All and tick what you’ve found.'}</p>
+    ${pick.src === 'pool' && pick.type === 'core' && !pick.q ? '<p><button type="button" id="seedCores" class="primary">Add the 9 basic cores</button></p>' : ''}`;
+  $('#picker .more').hidden = list.length <= pick.shown;
+}
+
+function stepText(s, prev) {
+  const a = s.after;
+  if (s.rule === 'root') return wordText(a);
+  if (s.rule === 'opposite') return 'opposite element: power halved, nothing else changes';
+  const out = [];
+  if (s.rule === 'fixed') out.push("no MP or power change: this effect ignores them");
+  else {
+    if (s.f & 2) out.push('resets the power');
+    out.push(`${signed(s.add)} power`);
+    if (s.rule === 'same') out.push('same element');
+    if (s.rule === 'other') out.push('unrelated element, so half its power');
+  }
+  if (!sameEffect(a, prev)) out.push(`becomes ${lower(effect(a))}`);
+  if ((a.t & 3) !== (prev.t & 3)) out.push(`now ${targets(a.t).toLowerCase()}`);
+  if (s.repeated) out.push('repeated word: power halved');
+  return out.join(' · ');
+}
+function renderResult() {
+  const box = $('#result'), cur = state.current, open = $('.breakdown', box)?.open;
+  if (!cur) { box.innerHTML = '<p class="muted">Type a mantra above, or start from a core below.</p>'; return; }
+  const r = compute(cur, true), notes = [], missing = poolIds(cur).filter(x => !inPool(x));
+  const mult = r.t & 1 ? 1 : .75; // anything but a single target is cut by a quarter
+  let desc = '';
+  if (isDamage(r)) {
+    // the low digit of t0 picks the game's formula: 6 = Spirit + 4 × power, 0 = 2 × power (most status mantras)
+    const spirit = (r.t0 & 15) === 6;
+    const amount = !spirit ? Math.floor(2 * r.power * mult) : state.int !== '' ? Math.floor((state.int + 4 * r.power) * mult) : `(Spirit + ${4 * r.power})${mult < 1 ? ' × 0.75' : ''}`;
+    desc = `<p class="desc">Damage ≈ ${amount} before magic defense and weaknesses.
+      ${spirit ? `<label class="intl">Caster's Spirit <input id="intIn" type="number" inputmode="numeric" min="0" value="${esc(state.int)}" placeholder="?"></label>` : "The caster's Spirit doesn't matter."}</p>`;
+  } else if (isHeal(r)) desc = `<p class="desc">Heals ${mult < 1 ? `(${r.power} + healing stat) × 0.75 HP each` : `${r.power} HP + the caster's healing stat`} in battle. The stat is hidden in the game; the Rules tab lists it.</p>`;
+  if (nature(r)) notes.push(`Nature mantra: half strength until the ${nature(r)} is purified.`);
+  for (const s of r.steps) {
+    if (s.rule === 'opposite') notes.push(`${s.e.name} has the opposite element, so it halves the power.`);
+    if (s.repeated) notes.push(`${s.e.name} is repeated, which halves the power.`);
+  }
+  let prev = null;
+  const rows = r.steps.map(s => {
+    const html = `<tr><td class="mono">${s.e.name}<small>${s.rule === 'root' ? 'root' : 'prefix'}</small></td><td>${esc(stepText(s, prev))}</td><td class="num">${s.after.mp}</td><td class="num">${s.after.power}</td></tr>`;
+    prev = s.after; return html;
+  }).join('');
+  box.innerHTML = `
+    <div class="stats">
+      <div><span>MP</span><b>${r.mp}</b></div>
+      <div><span>Power</span><b>${hasPower(r) ? r.power : '—'}</b></div>
+      <div><span>Targets</span><b>${targets(r.t)}</b></div>
+      <div><span>Effect</span><b class="el-${elClass(r)}">${esc(effect(r))}</b></div>
+    </div>${desc}
+    ${notes.length ? `<ul class="warnings">${[...new Set(notes)].map(n => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}
+    <details class="breakdown"${open ? ' open' : ''}><summary>How the game reads it: ${r.parts.map(p => p.name).join(' + ')}</summary>
+      <table><thead><tr><th>Word</th><th>What it does</th><th class="num">MP</th><th class="num">Power</th></tr></thead><tbody>${rows}</tbody></table>
+      <p class="muted small">Applied from the last word to the first. MP and power are running totals.</p></details>
+    ${missing.length ? `<p class="row-actions"><button type="button" id="poolAdd">Add ${missing.map(x => show(x)).join(', ')} to my pool</button></p>` : ''}`;
+}
+
+/* ----- details: the component tried on all nine cores ----- */
+let infoId = null;
+function coreTable(title, make) {
+  const rows = CORES.map(c => {
+    const s = make(c), b = BASE[c];
+    if (s.length > MAX_LETTERS) return '';
+    const r = compute(s);
+    return `<tr><td class="mono"><button type="button" class="linkish el-${elClass(r)}" data-open="${s}">${s}</button></td><td class="num">${r.mp} <small>${signed(r.mp - b.mp)}</small></td><td class="num">${hasPower(r) ? `${r.power} <small>${signed(r.power - b.power)}</small>` : '—'}</td><td>${esc(effect(r))}, ${targets(r.t).toLowerCase()}</td></tr>`;
+  }).join('');
+  return rows ? `<h3 class="h">${title}</h3><table class="logt"><thead><tr><th>Mantra</th><th class="num">MP</th><th class="num">Power</th><th>Effect</th></tr></thead><tbody>${rows}</tbody></table>` : '';
+}
+function openInfo(id, role) {
+  infoId = id;
+  const html = [], w = id.includes('~') ? null : lookup(id);
+  if (id.includes('~')) { const [a, b] = id.split('~'); html.push(coreTable('Around each core', c => a + c + b)); }
+  else {
+    const r = compute(id), find = t => catalog(t).find(x => x.id === id), pre = find('prefix'), suf = find('suffix');
+    html.push(`<p><b>Alone${r.parts.length > 1 ? ` (read as ${r.parts.map(p => p.name).join(' + ')})` : ''}:</b> ${esc(wordText(r))}</p>`);
+    if (pre) html.push(`<p><b>Before a core:</b> ${esc(prefixText(pre))}</p>`);
+    if (suf) html.push(`<p><b>After a core:</b> ${esc(affixText(suf))}</p>`);
+    if (w) {
+      const same = K.WORDS.filter(x => x.pre === w.pre && x.root === w.root && x.name !== id).map(x => x.name).sort((a, b) => a.length - b.length);
+      if (same.length) html.push(`<p class="small muted">Does exactly the same: ${same.slice(0, 14).join(', ')}${same.length > 14 ? ` and ${same.length - 14} more` : ''}</p>`);
+    }
+    const t = [coreTable('Before each core', c => id + c), coreTable('After each core', c => c + id)];
+    html.push(...(role === 'suffix' ? t.reverse() : t));
+  }
+  $('#infoTitle').innerHTML = nameHtml(id);
+  $('#infoTitle').className = id.includes('~') ? '' : role === 'prefix' || role === 'suffix' ? 'r-' + role : mantraClass(id);
+  $('#infoBody').innerHTML = html.join('');
+  $('#infoPool').checked = inPool(id);
+  $('#infoFound').value = state.found[id] || '';
+  $('#infoDlg').showModal();
+  $('#infoDlg').scrollTop = 0;
 }
 
 /* ======================= grimoire ======================= */
-
-function pageTabsHTML(active) {
-  let html = '';
-  for (let p = 0; p < PAGES; p++) {
-    const used = state.grimoire.slice(p * PER_PAGE, (p + 1) * PER_PAGE).filter(Boolean).length;
-    html += `<button type="button" data-page="${p}" class="${p === active ? 'active' : ''}">Page ${p + 1} <small>${used}/${PER_PAGE}</small></button>`;
-  }
-  return html;
+function pageTabs(active) {
+  return Array.from({ length: PAGES }, (_, p) => `<button type="button" data-page="${p}" class="${p === active ? 'active' : ''}">Page ${p + 1} <small>${state.grimoire.slice(p * PER_PAGE, (p + 1) * PER_PAGE).filter(Boolean).length}/${PER_PAGE}</small></button>`).join('');
 }
 function renderGrimoire() {
-  $('#gPages').innerHTML = pageTabsHTML(state.page);
-  let html = '';
-  for (let s = 0; s < PER_PAGE; s++) {
-    const idx = state.page * PER_PAGE + s;
-    const e = state.grimoire[idx];
-    if (!e) {
-      html += `<div class="gslot empty"><div class="gnum">${s + 1}</div><div class="gbody"><div class="muted">Empty</div></div>
-        <div class="gact"><button type="button" data-act="write" data-idx="${idx}">Write current mantra here</button></div></div>`;
-      continue;
-    }
-    const r = compute(e.mantra);
-    html += `<div class="gslot"><div class="gnum">${s + 1}</div>
-      <div class="gbody"><div class="gword">${r.parts.map((p, i) => `<span class="${segClass(i, r.parts.length)}">${p.name}</span>`).join('')}</div>
-        ${e.label ? `<div class="glabel">${esc(e.label)}</div>` : ''}
-        <div class="gmeta">${esc(`${r.mpText} MP · ${r.effectText} · ${r.targetText}${r.powerText !== '—' ? ` · power ${r.powerText}` : ''}`)}</div>
-      </div>
-      <div class="gact">
-        <button type="button" data-act="load" data-idx="${idx}">Open</button>
-        <button type="button" data-act="up" data-idx="${idx}" aria-label="Move up" ${idx === 0 ? 'disabled' : ''}>↑</button>
-        <button type="button" data-act="down" data-idx="${idx}" aria-label="Move down" ${idx === PAGES * PER_PAGE - 1 ? 'disabled' : ''}>↓</button>
-        <button type="button" data-act="clear" data-idx="${idx}" aria-label="Erase" class="danger">✕</button>
-      </div></div>`;
-  }
-  $('#gSlots').innerHTML = html;
+  $('#gPages').innerHTML = pageTabs(state.page);
+  $('#gSlots').innerHTML = Array.from({ length: PER_PAGE }, (_, s) => {
+    const idx = state.page * PER_PAGE + s, e = state.grimoire[idx];
+    if (!e) return `<div class="gslot empty"><div class="gnum">${s + 1}</div><div class="gbody muted">Empty</div><div class="gact">${state.current ? `<button type="button" data-act="write" data-idx="${idx}">Write ${state.current} here</button>` : ''}</div></div>`;
+    return `<div class="gslot"><div class="gnum">${s + 1}</div><div class="gbody"><button type="button" class="gword" data-act="load" data-idx="${idx}" aria-label="Open ${e.mantra}">${pieces(e.mantra).map(p => `<span class="${partClass(p)}">${p.name}</span>`).join('')}</button>${e.label ? `<div class="glabel">${esc(e.label)}</div>` : ''}<div class="gmeta">${esc(wordText(compute(e.mantra)))}</div></div>
+      <div class="gact"><button type="button" data-act="load" data-idx="${idx}">Open</button>
+      <button type="button" data-act="up" data-idx="${idx}" aria-label="Move up" ${idx ? '' : 'disabled'}>↑</button>
+      <button type="button" data-act="down" data-idx="${idx}" aria-label="Move down" ${idx < PAGES * PER_PAGE - 1 ? '' : 'disabled'}>↓</button>
+      <button type="button" data-act="clear" data-idx="${idx}" aria-label="Erase" class="danger">✕</button></div></div>`;
+  }).join('');
 }
 function writeSlot(idx) {
-  if (!state.current) { toast('The builder is empty: build a mantra first.'); return false; }
   const prev = state.grimoire[idx];
   state.grimoire[idx] = { mantra: state.current, label: state.label.trim() };
   save(); render();
   const where = `page ${Math.floor(idx / PER_PAGE) + 1}, slot ${idx % PER_PAGE + 1}`;
-  toast(prev ? `Replaced ${where}.` : `Written to ${where}.`, prev ? 'Undo' : null, () => { state.grimoire[idx] = prev; save(); render(); });
-  return true;
+  toast(prev ? `Replaced ${prev.mantra} on ${where}.` : `Written to ${where}.`, 'Undo', () => { state.grimoire[idx] = prev; save(); render(); });
 }
 let dlgPage = 0;
-function openSaveDialog() {
-  if (!state.current) { toast('The builder is empty: build a mantra first.'); return; }
-  dlgPage = state.page;
-  $('#saveWhat').textContent = state.current + (state.label.trim() ? ` (${state.label.trim()})` : '');
-  renderSaveDialog();
-  $('#saveDlg').showModal();
-}
 function renderSaveDialog() {
-  $('#dlgPages').innerHTML = pageTabsHTML(dlgPage);
-  let html = '';
-  for (let s = 0; s < PER_PAGE; s++) {
+  $('#dlgPages').innerHTML = pageTabs(dlgPage);
+  $('#dlgSlots').innerHTML = Array.from({ length: PER_PAGE }, (_, s) => {
     const idx = dlgPage * PER_PAGE + s, e = state.grimoire[idx];
-    html += `<button type="button" data-idx="${idx}" class="${e ? 'taken' : ''}"><b>${s + 1}</b> ${e ? esc(e.mantra) : '<span class="muted">empty</span>'}</button>`;
-  }
-  $('#dlgSlots').innerHTML = html;
-}
-
-/* ======================= dictionary ======================= */
-
-let dShown = LIST_STEP;
-function dictFiltered() {
-  const q = $('#dQ').value, el = $('#dEl').value, kind = $('#dKind').value, tg = $('#dTarget').value, show = $('#dShow').value, sort = $('#dSort').value;
-  let list = q.trim() ? searchWords(q, { limit: Infinity }) : WORDS.slice();
-  list = list.filter(w =>
-    (!el || w.element === el) && (!kind || w.kind === kind) &&
-    (!tg || (tg === 'multi') === w.multi) &&
-    (!show || (show === 'pool' ? inPool(w.name) : prefixKnown(w.name))));
-  const cmp = {
-    name: null,
-    mp: (a, b) => a.mp - b.mp || a.name.localeCompare(b.name),
-    rank: (a, b) => (b.rank ?? -1) - (a.rank ?? -1) || b.level - a.level || a.mp - b.mp,
-    len: (a, b) => a.name.length - b.name.length || a.name.localeCompare(b.name),
-  }[sort];
-  if (cmp) list.sort(cmp);
-  return list;
-}
-function renderDictionary() {
-  const list = dictFiltered();
-  $('#dSummary').textContent = `${list.length} of ${WORDS.length} words · ${poolSize()} in your pool · prefix data known for ${WORDS.filter(w => prefixKnown(w.name)).length}`;
-  $('#dList').innerHTML = list.slice(0, dShown).map(w => `
-    <div class="drow${inPool(w.name) ? ' in' : ''}">
-      <label class="check"><input type="checkbox" data-pool="${w.name}" ${inPool(w.name) ? 'checked' : ''}><span class="sr">In my pool</span></label>
-      <button type="button" class="dname el-${w.element}" data-word="${w.name}">${w.name}</button>
-      <div class="dinfo"><div>${wordLine(w)}</div><div class="small">${prefixLine(w.name)}${state.found[w.name] ? ` · <span class="found">found: ${esc(state.found[w.name])}</span>` : ''}</div></div>
-    </div>`).join('') || '<p class="muted">Nothing matches.</p>';
-  $('#dMore').hidden = list.length <= dShown;
-}
-
-/* ----- word dialog ----- */
-let dlgWord = null;
-function openWord(name) {
-  const w = MAP.get(name); if (!w) return;
-  dlgWord = name;
-  const p = prefixInfo(name), rp = rootPower(name);
-  const f = $('#wordForm');
-  $('#wordDlgTitle').textContent = name;
-  const srcOf = s => s === 'user' ? 'your measurement' : s === 'assumed' ? 'assumed' : s === 'unknown' ? 'unknown' : (SRC[s] || s);
-  $('#wordInfo').innerHTML = `
-    <p><b>As the root:</b> ${wordLine(w)}${w.rank != null ? ` (${LEVEL_LABEL[w.level]} graphic)` : ''}. Targets: ${esc(w.target)}.</p>
-    <p class="small muted">Prefix values: MP ${srcOf(p.mp.src)} · power ${srcOf(p.power.src)} · element ${srcOf(p.element.src)} · targets ${srcOf(p.range.src)}${p.note ? ` · ${esc(p.note)}` : ''}</p>
-    <div class="row-actions">
-      <button type="button" data-dlg-front ${name.length > MAX_LETTERS - state.current.length ? 'disabled' : ''}>Add to front of mantra</button>
-      <button type="button" data-dlg-end ${name.length > MAX_LETTERS - state.current.length ? 'disabled' : ''}>Add to end of mantra</button>
-      <button type="button" data-dlg-lab>Measure in Lab</button>
-    </div>`;
-  f.mp.value = p.mp.v ?? ''; f.power.value = p.power.v ?? '';
-  f.element.value = p.element.v; f.grant.value = String(!!p.grant.v); f.range.value = p.range.v || '';
-  f.rootPower.value = rp.v ?? '';
-  f.found.value = state.found[name] || '';
-  f.pool.checked = inPool(name);
-  f._orig = { element: f.element.value, grant: f.grant.value, range: f.range.value };
-  $('#wordSrc').textContent = state.measured[name] ? 'Your own values are saved for this word.' : '';
-  $('#wordReset').hidden = !state.measured[name];
-  $('#wordDlg').showModal();
-}
-function saveWord(ev) {
-  ev.preventDefault();
-  const f = $('#wordForm'), name = dlgWord;
-  const before = prefixInfo(name), rpBefore = rootPower(name);
-  const m = { ...(state.measured[name] || {}) };
-  const setNum = (field, val, prev) => {
-    const v = numOrNull(val);
-    if (v !== prev.v) { if (v == null) delete m[field]; else m[field] = v; }
-  };
-  setNum('mp', f.mp.value, before.mp);
-  setNum('power', f.power.value, before.power);
-  setNum('rootPower', f.rootPower.value, rpBefore);
-  if (f.element.value !== f._orig.element) m.element = f.element.value;
-  if (f.grant.value !== f._orig.grant) m.grant = f.grant.value === 'true';
-  if (f.range.value !== f._orig.range) m.range = f.range.value || null;
-  if (Object.keys(m).length) state.measured[name] = { ...m, date: m.date || new Date().toISOString().slice(0, 10) };
-  else delete state.measured[name];
-  const found = f.found.value.trim();
-  if (found) state.found[name] = found; else delete state.found[name];
-  if (f.pool.checked) state.pool[name] = true; else delete state.pool[name];
-  save(); $('#wordDlg').close(); render();
-  toast(`${name} saved.`);
-}
-
-/* ======================= lab ======================= */
-
-const MP_ROOTS = ['IGTEUM', 'KIRA', 'JIN', 'GOD', 'IGTIO', 'IGREX', 'LEF', 'IG'];
-const HEAL_ROOTS = ['LEF', 'LEFLUS', 'MEGAMI'];
-function cleanTest(word, roots) {
-  for (const root of roots) {
-    const s = word + root;
-    if (s.length > MAX_LETTERS) continue;
-    const p = parse(s);
-    if (p.length === 2 && p[0].name === word && p[1].name === root) return root;
-  }
-  return null;
-}
-let labWord = '';
-function renderLab() {
-  const inp = $('#labWord');
-  if (document.activeElement !== inp) inp.value = labWord;
-  const body = $('#labBody');
-  const w = MAP.get(labWord);
-  if (!labWord) body.innerHTML = '<p class="muted">Type a word from the dictionary.</p>';
-  else if (!w) body.innerHTML = `<p class="muted">${esc(labWord)} isn't a dictionary word. The game would read it as ${esc(parse(labWord).map(p => p.name).join(' + '))}.</p>`;
-  else {
-    const mpRoot = cleanTest(labWord, MP_ROOTS), healRoot = cleanTest(labWord, HEAL_ROOTS);
-    const p = prefixInfo(labWord);
-    const mr = mpRoot && MAP.get(mpRoot);
-    body.innerHTML = `
-      <p class="small muted">${wordLine(w)} · currently: ${prefixLine(labWord)}</p>
-      <div class="labstep">
-        <h4>1 · MP (no battle needed)</h4>
-        ${mpRoot ? `<p>Enscribe <b class="mono">${labWord}${mpRoot}</b>. ${mpRoot} alone costs ${mr.mp} MP. What MP does the menu show?</p>
-          <label class="field inline-f">MP shown <input id="labMp" type="number" inputmode="numeric" min="1" max="99"></label>
-          <p class="calc" id="labMpOut"></p>`
-          : `<p class="muted">${labWord} merges with every test root (or is too long), so it can't be measured this way.</p>`}
-      </div>
-      <div class="labstep">
-        <h4>2 · Power (healing test)</h4>
-        ${healRoot ? `<p>Hurt an ally well below max HP. Have the <b>same character</b> cast <b class="mono">${healRoot}</b> and note the HP restored, then cast <b class="mono">${labWord}${healRoot}</b> on the same ally. Healing has no randomness, so the difference is ${labWord}'s prefix power.</p>
-          <div class="inline-fields"><label class="field inline-f">${healRoot} healed <input id="labH0" type="number" inputmode="numeric"></label>
-          <label class="field inline-f">${labWord}${healRoot} healed <input id="labH1" type="number" inputmode="numeric"></label></div>
-          <p class="calc" id="labPwOut"></p>`
-          : `<p class="muted">${labWord} merges with the healing words, so it can't be measured this way.</p>`}
-        <p class="small muted">If the prefix lowers power, healing can't drop below the caster's kindness, so very negative values may read too high.</p>
-      </div>
-      <div class="row-actions"><button type="button" class="primary" id="labSave">Save measurement</button>
-        <button type="button" id="labOpen">Edit all values</button></div>`;
-    body._roots = { mpRoot, healRoot, cur: p };
-  }
-  renderLabLog();
-}
-function labValues() {
-  const { mpRoot, healRoot } = $('#labBody')._roots || {};
-  const mpShown = numOrNull($('#labMp')?.value), h0 = numOrNull($('#labH0')?.value), h1 = numOrNull($('#labH1')?.value);
-  const out = {};
-  if (mpRoot && mpShown != null) out.mp = mpShown - MAP.get(mpRoot).mp;
-  if (healRoot && h0 != null && h1 != null) out.power = h1 - h0;
-  if (out.mp != null && mpShown === 1) out.mpFloor = true;
-  return out;
-}
-function updateLabCalc() {
-  const v = labValues();
-  const mo = $('#labMpOut'), po = $('#labPwOut');
-  if (mo) mo.textContent = v.mp != null ? `${labWord} as a prefix: ${signed(v.mp)} MP${v.mpFloor ? ' (the menu showed 1, the minimum, so the real value may be lower)' : ''}` : '';
-  if (po) po.textContent = v.power != null ? `${labWord} as a prefix: ${signed(v.power)} power` : '';
-}
-function renderLabLog() {
-  const names = Object.keys(state.measured).filter(n => MAP.has(n)).sort();
-  $('#labLog').innerHTML = names.length ? `<table class="logt"><thead><tr><th>Word</th><th class="num">MP</th><th class="num">Power</th><th>Other</th><th>Date</th><th></th></tr></thead><tbody>
-    ${names.map(n => { const m = state.measured[n]; return `<tr><td class="mono"><button type="button" class="linkish" data-word="${n}">${n}</button></td>
-      <td class="num">${has(m, 'mp') ? signed(m.mp) : ''}</td><td class="num">${has(m, 'power') ? signed(m.power) : ''}</td>
-      <td class="small">${[has(m, 'rootPower') ? `root power ${m.rootPower}` : '', has(m, 'range') ? `targets: ${m.range || 'no change'}` : '', has(m, 'element') ? `element: ${m.element}` : '', has(m, 'grant') ? (m.grant ? 'changes element' : "doesn't change element") : ''].filter(Boolean).join(', ')}</td>
-      <td class="small muted">${esc(m.date || '')}</td>
-      <td><button type="button" class="danger" data-forget="${n}" aria-label="Forget ${n}">✕</button></td></tr>`; }).join('')}
-    </tbody></table>` : '<p class="muted">Nothing measured yet.</p>';
+    return `<button type="button" data-idx="${idx}" class="${e ? 'taken' : ''}"><b>${s + 1}</b> ${e ? e.mantra : '<span class="muted">empty</span>'}</button>`;
+  }).join('');
 }
 
 /* ======================= backup ======================= */
-
 function exportBackup() {
-  const blob = new Blob([JSON.stringify({ app: 'kotodama-workshop', version: 2, savedAt: new Date().toISOString(), state }, null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
+  a.href = URL.createObjectURL(new Blob([JSON.stringify({ app: 'kotodama-workshop', version: 3, state }, null, 2)], { type: 'application/json' }));
   a.download = `kotodama-backup-${new Date().toISOString().slice(0, 10)}.json`;
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
-function importBackup(file) {
-  const rd = new FileReader();
-  rd.onload = () => {
-    try {
-      const data = JSON.parse(rd.result);
-      if (!data || data.app !== 'kotodama-workshop' || data.version !== 2 || !data.state) throw new Error('bad');
-      const prev = state;
-      state = sanitize(data.state); save(); showTab(state.tab);
-      toast('Backup imported.', 'Undo', () => { state = prev; save(); showTab(state.tab); });
-    } catch (e) { toast("That file isn't a backup from this version of Kotodama Workshop."); }
-  };
-  rd.readAsText(file);
-}
-let resetArmed = null;
-function resetAll(btn) {
-  if (!resetArmed) {
-    btn.textContent = 'Tap again to erase everything';
-    resetArmed = setTimeout(() => { resetArmed = null; btn.textContent = 'Reset everything'; }, 3500);
-    return;
-  }
-  clearTimeout(resetArmed); resetArmed = null; btn.textContent = 'Reset everything';
+async function importBackup(file) {
+  let d = null;
+  try { d = JSON.parse(await file.text()); } catch (e) { /* handled below */ }
+  if (!d || d.app !== 'kotodama-workshop' || !(d.version >= 2) || !d.state) { toast("That file isn't a Kotodama Workshop backup."); return; }
   const prev = state;
-  state = defaultState(); state.tab = prev.tab; save(); render();
-  toast('Everything was reset.', 'Undo', () => { state = prev; save(); render(); });
+  state = sanitize(d.state); showTab(state.tab);
+  toast('Backup imported.', 'Undo', () => { state = prev; showTab(state.tab); });
 }
 
 /* ======================= events ======================= */
-
 $$('.tabs button').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
-
 $('#mantraIn').addEventListener('input', e => {
-  const v = norm(e.target.value).slice(0, MAX_LETTERS);
+  const v = norm(e.target.value);
   if (e.target.value !== v) e.target.value = v;
   state.current = v; save(); renderBuilder();
 });
 $('#labelIn').addEventListener('input', e => { state.label = e.target.value; save(); });
-$('#modeSeg').addEventListener('click', e => {
-  const b = e.target.closest('button'); if (!b) return;
-  state.mode = b.dataset.mode; save(); renderBuilder();
-  if (state.mode === 'pool' && poolSize() === 0) toast('Your pool is empty. Tick words in the Dictionary, or tap "Add … to my pool" under a mantra.');
+
+function wireList(root, o, draw) {
+  const reset = () => { o.shown = STEP; draw(); };
+  root.addEventListener('click', e => {
+    const t = e.target.closest('[data-type]'), s = e.target.closest('[data-src]');
+    if (t) o.type = t.dataset.type; else if (s) o.src = s.dataset.src; else return;
+    reset();
+  });
+  $('.search', root).addEventListener('input', e => { o.q = e.target.value; reset(); });
+  $('.sort', root).addEventListener('change', e => { o.sort = e.target.value; reset(); });
+  $('.more', root).addEventListener('click', () => { o.shown += STEP * 2; draw(); });
+}
+wireList($('#picker'), pick, renderPicker);
+
+document.addEventListener('click', e => {
+  const i = e.target.closest('[data-info]');
+  if (i) openInfo(i.dataset.info, i.dataset.role);
 });
-$('#pickQ').addEventListener('input', e => { pickQ = e.target.value; renderPicker(); });
 $('#tab-builder').addEventListener('click', e => {
-  const t = e.target;
-  const front = t.closest('[data-front]'), end = t.closest('[data-end]'), rm = t.closest('[data-remove]'), wd = t.closest('[data-word]');
-  if (front) setMantra(front.dataset.front + state.current);
-  else if (end) setMantra(state.current + end.dataset.end);
-  else if (rm) {
-    const parts = parse(state.current); const i = +rm.dataset.remove;
-    setMantra(parts.filter((_, j) => j !== i).map(p => p.name).join(''));
-  } else if (wd) openWord(wd.dataset.word);
-  else if (t.id === 'poolAdd') {
-    const names = parse(state.current).map(p => p.name).filter(n => !inPool(n));
-    names.forEach(n => { state.pool[n] = true; }); save(); renderBuilder();
-    toast(`Added ${names.join(', ')} to your pool.`, 'Undo', () => { names.forEach(n => delete state.pool[n]); save(); render(); });
+  const add = e.target.closest('[data-add]'), rm = e.target.closest('[data-remove]');
+  if (add) setMantra(withItem(catalog(pick.type).find(x => x.id === add.dataset.add), state.current));
+  else if (rm) setMantra(pieces(state.current).filter((_, j) => j !== +rm.dataset.remove).map(p => p.name).join(''));
+  else if (e.target.id === 'seedCores') { CORES.forEach(c => setPool(c, true)); save(); renderBuilder(); }
+  else if (e.target.id === 'poolAdd') {
+    const ids = poolIds(state.current).filter(x => !inPool(x));
+    ids.forEach(x => setPool(x, true)); save(); renderBuilder();
+    toast(`Added ${ids.map(x => show(x)).join(', ')} to your pool.`, 'Undo', () => { ids.forEach(x => setPool(x, false)); save(); render(); });
   }
 });
-$('#tab-builder').addEventListener('input', e => {
-  if (e.target.id === 'intIn') { state.int = numOrNull(e.target.value) ?? ''; save(); const pos = e.target.selectionStart; renderResult(compute(state.current)); const ni = $('#intIn'); if (ni) { ni.focus(); try { ni.setSelectionRange(pos, pos); } catch (x) { /* number inputs */ } } }
+$('#result').addEventListener('change', e => {
+  if (e.target.id === 'intIn') { state.int = e.target.value === '' ? '' : Math.max(0, +e.target.value || 0); save(); renderResult(); }
 });
 $('#clearBtn').addEventListener('click', () => {
   const prev = { current: state.current, label: state.label };
-  state.current = ''; state.label = ''; save(); renderBuilder();
-  toast('Builder cleared.', 'Undo', () => { Object.assign(state, prev); save(); renderBuilder(); });
+  state.current = state.label = ''; save(); renderBuilder();
+  toast('Cleared.', 'Undo', () => { Object.assign(state, prev); save(); render(); });
 });
-$('#saveBtn').addEventListener('click', openSaveDialog);
-
+$('#saveBtn').addEventListener('click', () => {
+  if (!state.current) { toast('Build a mantra first.'); return; }
+  dlgPage = state.page; $('#saveWhat').textContent = state.current; renderSaveDialog(); $('#saveDlg').showModal();
+});
 $('#saveDlg').addEventListener('click', e => {
-  if (e.target === $('#saveDlg') || e.target.closest('[data-close]')) { $('#saveDlg').close(); return; }
-  const pb = e.target.closest('[data-page]');
-  if (pb) { dlgPage = +pb.dataset.page; renderSaveDialog(); return; }
-  const sb = e.target.closest('[data-idx]');
-  if (sb && writeSlot(+sb.dataset.idx)) { state.page = dlgPage; save(); $('#saveDlg').close(); }
+  const p = e.target.closest('[data-page]'), s = e.target.closest('[data-idx]');
+  if (p) { dlgPage = +p.dataset.page; renderSaveDialog(); }
+  else if (s) { state.page = dlgPage; writeSlot(+s.dataset.idx); $('#saveDlg').close(); }
 });
-
-$('#gPages').addEventListener('click', e => {
-  const b = e.target.closest('[data-page]'); if (!b) return;
-  state.page = +b.dataset.page; save(); renderGrimoire();
+$$('dialog').forEach(d => d.addEventListener('click', e => { if (e.target === d || e.target.closest('[data-close]')) d.close(); }));
+$('#infoBody').addEventListener('click', e => {
+  const o = e.target.closest('[data-open]'); if (!o) return;
+  const prev = { current: state.current, label: state.label };
+  $('#infoDlg').close(); state.current = o.dataset.open; state.label = ''; showTab('builder'); scrollTo(0, 0);
+  if (prev.current && prev.current !== state.current) toast(`Opened ${state.current}.`, 'Undo', () => { Object.assign(state, prev); save(); render(); });
 });
+$('#infoPool').addEventListener('change', e => { setPool(infoId, e.target.checked); save(); render(); });
+$('#infoFound').addEventListener('change', e => {
+  const v = e.target.value.trim();
+  if (v) state.found[infoId] = v; else delete state.found[infoId];
+  save(); render();
+});
+// the row stays where it is until the list is redrawn, so a wrong tap is easy to take back
+$('#pickList').addEventListener('change', e => {
+  const c = e.target.closest('[data-pool]'); if (!c) return;
+  setPool(c.dataset.pool, c.checked); save();
+  c.closest('.pick').classList.toggle('in', c.checked);
+  $('#poolCount').textContent = `(${poolSize()})`;
+  renderResult();
+});
+$('#gPages').addEventListener('click', e => { const b = e.target.closest('[data-page]'); if (b) { state.page = +b.dataset.page; save(); renderGrimoire(); } });
 $('#gSlots').addEventListener('click', e => {
   const b = e.target.closest('[data-act]'); if (!b) return;
-  const idx = +b.dataset.idx, act = b.dataset.act;
+  const idx = +b.dataset.idx, act = b.dataset.act, g = state.grimoire;
   if (act === 'write') writeSlot(idx);
-  else if (act === 'load') {
-    const g = state.grimoire[idx];
-    state.current = g.mantra; state.label = g.label || ''; save(); showTab('builder');
-  } else if (act === 'clear') {
-    const prev = state.grimoire[idx];
-    state.grimoire[idx] = null; save(); renderGrimoire();
-    toast('Slot erased.', 'Undo', () => { state.grimoire[idx] = prev; save(); renderGrimoire(); });
-  } else if (act === 'up' || act === 'down') {
-    const j = act === 'up' ? idx - 1 : idx + 1;
-    [state.grimoire[idx], state.grimoire[j]] = [state.grimoire[j], state.grimoire[idx]];
-    state.page = Math.floor(j / PER_PAGE); save(); renderGrimoire();
+  else if (act === 'load') { state.current = g[idx].mantra; state.label = g[idx].label; showTab('builder'); }
+  else if (act === 'clear') {
+    const prev = g[idx]; g[idx] = null; save(); renderGrimoire();
+    toast(`${prev.mantra} erased.`, 'Undo', () => { state.grimoire[idx] = prev; save(); render(); });
+  } else {
+    const j = idx + (act === 'up' ? -1 : 1);
+    [g[idx], g[j]] = [g[j], g[idx]]; state.page = Math.floor(j / PER_PAGE); save(); renderGrimoire();
   }
 });
-
-['#dQ', '#dEl', '#dKind', '#dTarget', '#dShow', '#dSort'].forEach(s => $(s).addEventListener('input', () => { dShown = LIST_STEP; renderDictionary(); }));
-$('#dMore').addEventListener('click', () => { dShown += LIST_STEP; renderDictionary(); });
-$('#dList').addEventListener('change', e => {
-  const c = e.target.closest('[data-pool]'); if (!c) return;
-  if (c.checked) state.pool[c.dataset.pool] = true; else delete state.pool[c.dataset.pool];
-  save(); c.closest('.drow').classList.toggle('in', c.checked);
-  $('#dSummary').textContent = $('#dSummary').textContent.replace(/\d+ in your pool/, `${poolSize()} in your pool`);
-});
-$('#dList').addEventListener('click', e => { const b = e.target.closest('[data-word]'); if (b) openWord(b.dataset.word); });
-
-$('#wordForm').addEventListener('submit', saveWord);
-$('#wordDlg').addEventListener('click', e => {
-  const t = e.target;
-  if (t === $('#wordDlg') || t.closest('[data-close]')) { $('#wordDlg').close(); return; }
-  if (t.closest('[data-dlg-front]')) { $('#wordDlg').close(); state.current = (dlgWord + state.current).slice(0, MAX_LETTERS); save(); showTab('builder'); }
-  else if (t.closest('[data-dlg-end]')) { $('#wordDlg').close(); state.current = (state.current + dlgWord).slice(0, MAX_LETTERS); save(); showTab('builder'); }
-  else if (t.closest('[data-dlg-lab]')) { $('#wordDlg').close(); labWord = dlgWord; showTab('lab'); }
-  else if (t.id === 'wordReset') {
-    const name = dlgWord, prev = state.measured[name];
-    delete state.measured[name]; save(); $('#wordDlg').close(); render();
-    toast(`Forgot your values for ${name}.`, 'Undo', () => { state.measured[name] = prev; save(); render(); });
-  }
-});
-
-$('#labWord').addEventListener('input', e => {
-  const v = norm(e.target.value).slice(0, MAX_LETTERS);
-  if (e.target.value !== v) e.target.value = v;
-  labWord = v; renderLab();
-});
-$('#tab-lab').addEventListener('input', e => { if (['labMp', 'labH0', 'labH1'].includes(e.target.id)) updateLabCalc(); });
-$('#tab-lab').addEventListener('click', e => {
-  const t = e.target;
-  if (t.id === 'labSave') {
-    const v = labValues();
-    if (v.mp == null && v.power == null) { toast('Enter the MP shown, or both healing numbers, first.'); return; }
-    const prev = state.measured[labWord];
-    const m = { ...(prev || {}) };
-    if (v.mp != null) m.mp = v.mp;
-    if (v.power != null) m.power = v.power;
-    m.date = new Date().toISOString().slice(0, 10);
-    state.measured[labWord] = m; state.pool[labWord] = true; save(); renderLab();
-    toast(`Saved ${labWord}: ${v.mp != null ? signed(v.mp) + ' MP ' : ''}${v.power != null ? signed(v.power) + ' power' : ''}`.trim());
-  } else if (t.id === 'labOpen') openWord(labWord);
-  else if (t.closest('[data-word]')) openWord(t.closest('[data-word]').dataset.word);
-  else if (t.closest('[data-forget]')) {
-    const n = t.closest('[data-forget]').dataset.forget, prev = state.measured[n];
-    delete state.measured[n]; save(); renderLab();
-    toast(`Forgot ${n}.`, 'Undo', () => { state.measured[n] = prev; save(); renderLab(); });
-  }
-});
-
 $('#exportBtn').addEventListener('click', exportBackup);
-$('#importIn').addEventListener('change', e => { const f = e.target.files[0]; if (f) importBackup(f); e.target.value = ''; });
-$('#resetBtn').addEventListener('click', e => resetAll(e.currentTarget));
-
-// expose the engine for testing in the console
-window.Kotodama = { parse, compute, MAP };
+$('#importIn').addEventListener('change', e => { if (e.target.files[0]) importBackup(e.target.files[0]); e.target.value = ''; });
+let armed = null;
+$('#resetBtn').addEventListener('click', e => {
+  const b = e.currentTarget, disarm = () => { clearTimeout(armed); armed = null; b.textContent = 'Reset everything'; };
+  if (!armed) { b.textContent = 'Tap again to erase everything'; armed = setTimeout(disarm, 3500); return; }
+  disarm();
+  const prev = state;
+  state = sanitize({ tab: prev.tab }); save(); render();
+  toast('Everything was reset.', 'Undo', () => { state = prev; save(); render(); });
+});
 
 showTab(state.tab);
 })();
