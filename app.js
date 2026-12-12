@@ -164,14 +164,26 @@ function pieces(str) {
   out.forEach((p, i) => { p.role = i < core ? 'prefix' : i === core ? 'core' : 'suffix'; });
   return out;
 }
-/* Component ids used by a mantra */
-function poolIds(str) {
-  const ids = K.parse(str).flatMap(e => {
-    const f = FRAME_WORDS.get(e.name);
-    return !f ? [e.name] : f.frame[0] === '~' ? f.pieces : [f.core, f.frame];
-  });
-  return [...new Set(ids)];
+/* The pool remembers a word together with what it's used as, so IG the core and IG the prefix are separate: "core:IG", "prefix:IG" */
+const keyOf = it => `${it.type}:${it.id}`;
+const listed = key => { const [type, id] = key.split(':'); return catalog(type).some(x => x.id === id); };
+/* The pool key for one piece of a mantra. A word that isn't one of the nine cores belongs to the Words list. */
+function pieceKey(p) {
+  const order = { prefix: ['prefix', 'suffix'], core: ['core', 'word'], suffix: ['suffix', 'word'] }[p.role];
+  return order.map(type => `${type}:${p.name}`).find(listed) || `word:${p.name}`;
 }
+/* Pool keys of every component used by a mantra */
+function poolKeys(str) {
+  const ps = pieces(str);
+  let i = 0;
+  const keys = K.parse(str).flatMap(e => {
+    const f = FRAME_WORDS.get(e.name), mine = ps.slice(i, i += f ? f.pieces.length : 1);
+    if (f && !mine.some(p => p.role === 'core')) return [`prefix:${e.name}`];   // a whole word such as IGLUS in front of another core
+    return f && f.frame[0] !== '~' ? [`core:${f.core}`, `pair:${f.frame}`] : mine.map(pieceKey);
+  });
+  return [...new Set(keys)];
+}
+const showKey = key => { const [type, id] = key.split(':'); return show(id, type); };
 /* The mantra you'd get by adding a component to the current one */
 function withItem(it, cur) {
   if (it.type === 'prefix') return it.id + cur;
@@ -188,13 +200,17 @@ const obj = x => (x && typeof x === 'object' && !Array.isArray(x) ? { ...x } : {
 function sanitize(s) {
   s = obj(s);
   const pool = {}, g = Array.isArray(s.grimoire) ? s.grimoire : [];
-  for (const id of Object.keys(obj(s.pool))) if (/^[A-Z]+(~[A-Z]+)?$/.test(id)) {
-    pool[id] = true;
-    // older saves stored whole words such as IGLUS: unlock their parts too, once
-    if (s.v !== 3 && FRAME_WORDS.has(id)) poolIds(id).forEach(x => { pool[x] = true; });
+  for (const key of Object.keys(obj(s.pool))) {
+    if (s.v === 4) { if (/^(core|prefix|suffix|word):[A-Z]+$|^pair:[A-Z]+~[A-Z]+$/.test(key)) pool[key] = true; continue; }
+    // older saves didn't store the type: keep each word only as what it's mainly used for
+    if (!/^[A-Z]+(~[A-Z]+)?$/.test(key)) continue;
+    const type = key.includes('~') ? 'pair' : CORES.includes(key) ? 'core' : RANK_SUFFIXES.includes(key) ? 'suffix' : !FRAME_WORDS.has(key) && listed(`prefix:${key}`) ? 'prefix' : 'word';
+    pool[`${type}:${key}`] = true;
+    // the oldest ones stored whole words such as IGLUS: unlock their parts too, once
+    if (s.v !== 3 && FRAME_WORDS.has(key)) poolKeys(key).forEach(x => { pool[x] = true; });
   }
   return {
-    v: 3, tab: s.tab || 'builder', current: norm(s.current), label: String(s.label || ''),
+    v: 4, tab: s.tab || 'builder', current: norm(s.current), label: String(s.label || ''),
     int: s.int === '' || s.int == null || isNaN(+s.int) ? '' : +s.int,
     pool, found: obj(s.found), measured: obj(s.measured),   // measured: from the old Lab, kept but unused
     grimoire: Array.from({ length: PAGES * PER_PAGE }, (_, i) => (g[i] && norm(g[i].mantra) ? { mantra: norm(g[i].mantra), label: String(g[i].label || '') } : null)),
@@ -204,8 +220,8 @@ function sanitize(s) {
 let state;
 try { state = sanitize(JSON.parse(localStorage.getItem(STORE) || 'null')); } catch (e) { state = sanitize(null); }
 const save = () => { try { localStorage.setItem(STORE, JSON.stringify(state)); } catch (e) { toast('Could not save to this browser.'); } };
-const inPool = id => !!state.pool[id];
-const setPool = (id, on) => { if (on) state.pool[id] = true; else delete state.pool[id]; };
+const inPool = key => !!state.pool[key];
+const setPool = (key, on) => { if (on) state.pool[key] = true; else delete state.pool[key]; };
 const poolSize = () => Object.keys(state.pool).length;
 
 /* List settings. The Builder always opens on "My pool". */
@@ -249,7 +265,7 @@ function order(list, o) {
 }
 function filtered(o) {
   const q = o.q.trim().toLowerCase(), nq = norm(o.q);
-  const list = catalog(o.type).filter(it => o.src === 'all' || (o.src === 'pool') === inPool(it.id));
+  const list = catalog(o.type).filter(it => o.src === 'all' || (o.src === 'pool') === inPool(keyOf(it)));
   if (!q) return order(list, o);
   const rank = [[], [], []];
   for (const it of list) {
@@ -287,7 +303,7 @@ function renderBuilder() {
   const letters = ps.flatMap(p => [...p.name].map(ch => `<span class="box ${partClass(p)}">${ch}</span>`));
   while (letters.length < MAX_LETTERS) letters.push('<span class="box"></span>');
   $('#letters').innerHTML = letters.join('');
-  $('#chips').innerHTML = ps.map((p, i) => `<span class="chip ${partClass(p)}"><button type="button" class="chip-main" data-info="${p.name}" data-role="${p.role}">${p.name}<small>${p.role}</small></button><button type="button" class="chip-x" data-remove="${i}" aria-label="Remove ${p.name}">×</button></span>`).join('');
+  $('#chips').innerHTML = ps.map((p, i) => `<span class="chip ${partClass(p)}"><button type="button" class="chip-main" data-info="${p.name}" data-role="${p.role}" data-key="${pieceKey(p)}">${p.name}<small>${p.role}</small></button><button type="button" class="chip-x" data-remove="${i}" aria-label="Remove ${p.name}">×</button></span>`).join('');
   renderResult();
   renderPicker();
 }
@@ -310,8 +326,8 @@ function renderPicker() {
       ? `<div class="prev">too long (${s.length} letters)</div>`
       : `<div class="prev">→ <b class="${mantraClass(s)}">${s}</b> ${esc(wordText(compute(s)))}</div>`;
     const verb = it.type === 'word' ? 'Use' : it.type === 'core' && pieces(cur).some(p => CORES.includes(p.name)) ? 'Swap' : 'Add';
-    return `<div class="pick${inPool(it.id) ? ' in' : ''}"><label class="check"><input type="checkbox" data-pool="${it.id}" ${inPool(it.id) ? 'checked' : ''}><span class="sr">${show(it.id, it.type)} in my pool</span></label>
-      <button type="button" class="pick-name ${nameClass(it)}" data-info="${it.id}" data-role="${it.type}">${nameHtml(it.id, it.type)}</button>
+    return `<div class="pick${inPool(keyOf(it)) ? ' in' : ''}"><label class="check"><input type="checkbox" data-pool="${keyOf(it)}" ${inPool(keyOf(it)) ? 'checked' : ''}><span class="sr">${show(it.id, it.type)} in my pool</span></label>
+      <button type="button" class="pick-name ${nameClass(it)}" data-info="${it.id}" data-role="${it.type}" data-key="${keyOf(it)}">${nameHtml(it.id, it.type)}</button>
       <div class="pick-info"><div>${esc(itemText(it))}</div>${state.found[it.id] ? `<div class="found">found: ${esc(state.found[it.id])}</div>` : ''}${preview}</div>
       <button type="button" class="add" data-add="${it.id}" ${over ? 'disabled' : ''}>${verb}</button></div>`;
   }).join('') || `<p class="muted">${pick.src !== 'pool' || pick.q ? 'Nothing matches.' : 'Nothing of this kind in your pool yet. Type a mantra you know and add its parts, or switch to All and tick what you’ve found.'}</p>
@@ -339,7 +355,7 @@ function stepText(s, prev) {
 function renderResult() {
   const box = $('#result'), cur = state.current, open = $('.breakdown', box)?.open;
   if (!cur) { box.innerHTML = '<p class="muted">Type a mantra above, or start from a core below.</p>'; return; }
-  const r = compute(cur, true), notes = [], missing = poolIds(cur).filter(x => !inPool(x));
+  const r = compute(cur, true), notes = [], missing = poolKeys(cur).filter(x => !inPool(x));
   const mult = r.t & 1 ? 1 : .75; // anything but a single target is cut by a quarter
   let desc = '';
   if (isDamage(r)) {
@@ -370,11 +386,11 @@ function renderResult() {
     <details class="breakdown"${open ? ' open' : ''}><summary>How the game reads it: ${r.parts.map(p => p.name).join(' + ')}</summary>
       <table><thead><tr><th>Word</th><th>What it does</th><th class="num">MP</th><th class="num">Power</th></tr></thead><tbody>${rows}</tbody></table>
       <p class="muted small">Applied from the last word to the first. MP and power are running totals.</p></details>
-    ${missing.length ? `<p class="row-actions"><button type="button" id="poolAdd">Add ${missing.map(x => show(x)).join(', ')} to my pool</button></p>` : ''}`;
+    ${missing.length ? `<p class="row-actions"><button type="button" id="poolAdd">Add ${missing.map(showKey).join(', ')} to my pool</button></p>` : ''}`;
 }
 
 /* ----- details: the component tried on all nine cores ----- */
-let infoId = null;
+let infoId = null, infoKey = null;
 function coreTable(title, make) {
   const rows = CORES.map(c => {
     const s = make(c), b = BASE[c];
@@ -384,8 +400,8 @@ function coreTable(title, make) {
   }).join('');
   return rows ? `<h3 class="h">${title}</h3><table class="logt"><thead><tr><th>Mantra</th><th class="num">MP</th><th class="num">Power</th><th>Effect</th></tr></thead><tbody>${rows}</tbody></table>` : '';
 }
-function openInfo(id, role) {
-  infoId = id;
+function openInfo(id, role, key) {
+  infoId = id; infoKey = key;
   const html = [], w = id.includes('~') ? null : lookup(id);
   if (id.includes('~')) { const [a, b] = id.split('~'); html.push(coreTable('Around each core', c => a + c + b)); }
   else {
@@ -405,7 +421,8 @@ function openInfo(id, role) {
   $('#infoTitle').innerHTML = nameHtml(id);
   $('#infoTitle').className = id.includes('~') ? '' : role === 'prefix' || role === 'suffix' ? 'r-' + role : mantraClass(id);
   $('#infoBody').innerHTML = html.join('');
-  $('#infoPool').checked = inPool(id);
+  $('#infoPool').checked = inPool(key);
+  $('#infoPoolAs').textContent = `as a ${key.split(':')[0]}`;
   $('#infoFound').value = state.found[id] || '';
   $('#infoDlg').showModal();
   $('#infoDlg').scrollTop = 0;
@@ -446,7 +463,7 @@ function renderSaveDialog() {
 /* ======================= backup ======================= */
 function exportBackup() {
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([JSON.stringify({ app: 'kotodama-workshop', version: 3, state }, null, 2)], { type: 'application/json' }));
+  a.href = URL.createObjectURL(new Blob([JSON.stringify({ app: 'kotodama-workshop', version: 4, state }, null, 2)], { type: 'application/json' }));
   a.download = `kotodama-backup-${new Date().toISOString().slice(0, 10)}.json`;
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
@@ -485,17 +502,17 @@ wireList($('#picker'), pick, renderPicker);
 
 document.addEventListener('click', e => {
   const i = e.target.closest('[data-info]');
-  if (i) openInfo(i.dataset.info, i.dataset.role);
+  if (i) openInfo(i.dataset.info, i.dataset.role, i.dataset.key);
 });
 $('#tab-builder').addEventListener('click', e => {
   const add = e.target.closest('[data-add]'), rm = e.target.closest('[data-remove]');
   if (add) setMantra(withItem(catalog(pick.type).find(x => x.id === add.dataset.add), state.current));
   else if (rm) setMantra(pieces(state.current).filter((_, j) => j !== +rm.dataset.remove).map(p => p.name).join(''));
-  else if (e.target.id === 'seedCores') { CORES.forEach(c => setPool(c, true)); save(); renderBuilder(); }
+  else if (e.target.id === 'seedCores') { CORES.forEach(c => setPool('core:' + c, true)); save(); renderBuilder(); }
   else if (e.target.id === 'poolAdd') {
-    const ids = poolIds(state.current).filter(x => !inPool(x));
+    const ids = poolKeys(state.current).filter(x => !inPool(x));
     ids.forEach(x => setPool(x, true)); save(); renderBuilder();
-    toast(`Added ${ids.map(x => show(x)).join(', ')} to your pool.`, 'Undo', () => { ids.forEach(x => setPool(x, false)); save(); render(); });
+    toast(`Added ${ids.map(showKey).join(', ')} to your pool.`, 'Undo', () => { ids.forEach(x => setPool(x, false)); save(); render(); });
   }
 });
 $('#result').addEventListener('change', e => {
@@ -522,7 +539,7 @@ $('#infoBody').addEventListener('click', e => {
   $('#infoDlg').close(); state.current = o.dataset.open; state.label = ''; showTab('builder'); scrollTo(0, 0);
   if (prev.current && prev.current !== state.current) toast(`Opened ${state.current}.`, 'Undo', () => { Object.assign(state, prev); save(); render(); });
 });
-$('#infoPool').addEventListener('change', e => { setPool(infoId, e.target.checked); save(); render(); });
+$('#infoPool').addEventListener('change', e => { setPool(infoKey, e.target.checked); save(); render(); });
 $('#infoFound').addEventListener('change', e => {
   const v = e.target.value.trim();
   if (v) state.found[infoId] = v; else delete state.found[infoId];
