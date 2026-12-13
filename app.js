@@ -303,7 +303,8 @@ function renderBuilder() {
   const letters = ps.flatMap(p => [...p.name].map(ch => `<span class="box ${partClass(p)}">${ch}</span>`));
   while (letters.length < MAX_LETTERS) letters.push('<span class="box"></span>');
   $('#letters').innerHTML = letters.join('');
-  $('#chips').innerHTML = ps.map((p, i) => `<span class="chip ${partClass(p)}"><button type="button" class="chip-main" data-info="${p.name}" data-key="${pieceKey(p)}">${p.name}<small>${p.role}</small></button><button type="button" class="chip-x" data-remove="${i}" aria-label="Remove ${p.name}">×</button></span>`).join('');
+  $('#chips').innerHTML = ps.map((p, i) => `<span class="chip ${partClass(p)}"><button type="button" class="chip-main" data-info="${p.name}" data-key="${pieceKey(p)}" data-i="${i}" aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight">${p.name}<small>${p.role}</small></button><button type="button" class="chip-x" data-remove="${i}" aria-label="Remove ${p.name}">×</button></span>`).join('');
+  $('#chipHint').hidden = ps.length < 2;
   renderResult();
   renderPicker();
 }
@@ -383,6 +384,7 @@ function renderResult() {
     <div class="stats">
       <div><span>MP</span><b>${r.mp}</b></div>
       <div><span>Power</span><b>${hasPower(r) ? r.power : '—'}</b></div>
+      <div><span>Power / MP</span><b>${hasPower(r) ? (r.power / r.mp).toFixed(1) : '—'}</b></div>
       <div><span>Targets</span><b>${targets(r.t)}</b></div>
       <div><span>Effect</span><b class="el-${elClass(r)}">${esc(effect(r))}</b></div>
     </div>${desc}
@@ -514,6 +516,60 @@ function wireList(root, o, draw) {
   $('.more', root).addEventListener('click', () => { o.shown += STEP * 2; draw(); });
 }
 wireList($('#picker'), pick, renderPicker);
+
+/* ----- moving parts: drag a chip (mouse or finger), or Alt + arrow keys ----- */
+function movePart(from, to) {
+  const names = pieces(state.current).map(p => p.name), [n] = names.splice(from, 1);
+  names.splice(to, 0, n);
+  setMantra(names.join(''));
+}
+let drag = null, swallowClick = false;
+$('#chips').addEventListener('pointerdown', e => {
+  const c = e.target.closest('.chip-main');
+  if (!c || e.button) return;
+  drag = { c, chip: c.parentElement, from: +c.dataset.i, x: e.clientX, y: e.clientY, on: false, to: null };
+});
+addEventListener('pointermove', e => {
+  if (!drag) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+  if (!drag.on) {
+    if (Math.hypot(dx, dy) < 8) return;
+    drag.on = true; drag.chip.classList.add('dragging');
+    try { drag.c.setPointerCapture(e.pointerId); } catch (err) { /* not needed */ }
+  }
+  e.preventDefault();
+  drag.chip.style.transform = `translate(${dx}px, ${dy}px)`;
+  // the nearest other chip decides where it lands: before it or after it
+  const others = $$('#chips .chip').filter(x => x !== drag.chip);
+  let best = null;
+  others.forEach((x, k) => {
+    const b = x.getBoundingClientRect(), cx = b.left + b.width / 2, d = Math.abs(e.clientX - cx) + 3 * Math.abs(e.clientY - (b.top + b.height / 2));
+    if (!best || d < best.d) best = { d, k, x, after: e.clientX > cx };
+  });
+  others.forEach(x => x.classList.remove('drop-before', 'drop-after'));
+  if (!best) return;
+  best.x.classList.add(best.after ? 'drop-after' : 'drop-before');
+  drag.to = best.k + (best.after ? 1 : 0);
+}, { passive: false });
+function endDrag() {
+  if (!drag) return;
+  const d = drag; drag = null;
+  if (!d.on) return;
+  swallowClick = true; setTimeout(() => { swallowClick = false; }, 400);   // phones send the click a little later
+  if (d.to !== null && d.to !== d.from) movePart(d.from, d.to);
+  else renderBuilder();
+}
+addEventListener('pointerup', endDrag);
+addEventListener('pointercancel', () => { if (drag) { drag.on = false; endDrag(); renderBuilder(); } });
+addEventListener('click', e => { if (swallowClick) { e.stopPropagation(); e.preventDefault(); swallowClick = false; } }, true);
+$('#chips').addEventListener('keydown', e => {
+  const c = e.target.closest('.chip-main');
+  if (!c || !e.altKey || !['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+  const from = +c.dataset.i, to = from + (e.key === 'ArrowLeft' ? -1 : 1);
+  if (to < 0 || to >= pieces(state.current).length) return;
+  e.preventDefault(); movePart(from, to);
+  $(`#chips [data-i="${to}"]`)?.focus();
+});
 
 document.addEventListener('click', e => {
   const i = e.target.closest('[data-info]');
