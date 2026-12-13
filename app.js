@@ -303,7 +303,7 @@ function renderBuilder() {
   const letters = ps.flatMap(p => [...p.name].map(ch => `<span class="box ${partClass(p)}">${ch}</span>`));
   while (letters.length < MAX_LETTERS) letters.push('<span class="box"></span>');
   $('#letters').innerHTML = letters.join('');
-  $('#chips').innerHTML = ps.map((p, i) => `<span class="chip ${partClass(p)}"><button type="button" class="chip-main" data-info="${p.name}" data-role="${p.role}" data-key="${pieceKey(p)}">${p.name}<small>${p.role}</small></button><button type="button" class="chip-x" data-remove="${i}" aria-label="Remove ${p.name}">×</button></span>`).join('');
+  $('#chips').innerHTML = ps.map((p, i) => `<span class="chip ${partClass(p)}"><button type="button" class="chip-main" data-info="${p.name}" data-key="${pieceKey(p)}">${p.name}<small>${p.role}</small></button><button type="button" class="chip-x" data-remove="${i}" aria-label="Remove ${p.name}">×</button></span>`).join('');
   renderResult();
   renderPicker();
 }
@@ -327,7 +327,7 @@ function renderPicker() {
       : `<div class="prev">→ <b class="${mantraClass(s)}">${s}</b> ${esc(wordText(compute(s)))}</div>`;
     const verb = it.type === 'word' ? 'Use' : it.type === 'core' && pieces(cur).some(p => CORES.includes(p.name)) ? 'Swap' : 'Add';
     return `<div class="pick${inPool(keyOf(it)) ? ' in' : ''}"><label class="check"><input type="checkbox" data-pool="${keyOf(it)}" ${inPool(keyOf(it)) ? 'checked' : ''}><span class="sr">${show(it.id, it.type)} in my pool</span></label>
-      <button type="button" class="pick-name ${nameClass(it)}" data-info="${it.id}" data-role="${it.type}" data-key="${keyOf(it)}">${nameHtml(it.id, it.type)}</button>
+      <button type="button" class="pick-name ${nameClass(it)}" data-info="${it.id}" data-key="${keyOf(it)}">${nameHtml(it.id, it.type)}</button>
       <div class="pick-info"><div>${esc(itemText(it))}</div>${state.found[it.id] ? `<div class="found">found: ${esc(state.found[it.id])}</div>` : ''}${preview}</div>
       <button type="button" class="add" data-add="${it.id}" ${over ? 'disabled' : ''}>${verb}</button></div>`;
   }).join('') || `<p class="muted">${pick.src !== 'pool' || pick.q ? 'Nothing matches.' : 'Nothing of this kind in your pool yet. Type a mantra you know and add its parts, or switch to All and tick what you’ve found.'}</p>
@@ -389,6 +389,11 @@ function renderResult() {
     ${missing.length ? `<p class="row-actions"><button type="button" id="poolAdd">Add ${missing.map(showKey).join(', ')} to my pool</button></p>` : ''}`;
 }
 
+/* Everything a word can change when it's in front of a mantra: two words with the same key are interchangeable there */
+function frontKey(word) {
+  const p = K.PRES[word.pre], w = K.ROOTS[word.root], f = p.flags;
+  return [f, p.power, p.hit, p.mp, w[1], w[1] ? w[14] & 7 : '', f & 1 ? [w[0], ...w.slice(2, 8), w[10], w[13], w[14]] : '', f & 2 ? [w[8], w[9]] : '', f & 8 ? w[11] : '', f & 16 ? w[12] : ''].join('|');
+}
 /* ----- details: the component tried on all nine cores ----- */
 let infoId = null, infoKey = null;
 function coreTable(title, make) {
@@ -400,29 +405,31 @@ function coreTable(title, make) {
   }).join('');
   return rows ? `<h3 class="h">${title}</h3><table class="logt"><thead><tr><th>Mantra</th><th class="num">MP</th><th class="num">Power</th><th>Effect</th></tr></thead><tbody>${rows}</tbody></table>` : '';
 }
-function openInfo(id, role, key) {
+/* Two suffixes are the same if they give the same result on every core they both fit */
+function sameSuffix(a, b) {
+  const cores = CORES.filter(c => (c + a).length <= MAX_LETTERS && (c + b).length <= MAX_LETTERS);
+  const key = s => { const r = compute(s); return [r.mp, r.power, r.hit, r.t0, r.t].join() + '|' + [r.kind, r.el, r.bits].join(); };
+  return (cores.length >= 4 || lookup(a)?.root === lookup(b)?.root) && cores.every(c => key(c + a) === key(c + b));
+}
+/* Shows the component only as the type it was opened from */
+function openInfo(key) {
+  const [type, id] = key.split(':'), it = catalog(type).find(x => x.id === id), w = lookup(id), html = [];
   infoId = id; infoKey = key;
-  const html = [], w = id.includes('~') ? null : lookup(id);
-  if (id.includes('~')) { const [a, b] = id.split('~'); html.push(coreTable('Around each core', c => a + c + b)); }
-  else {
-    const r = compute(id), find = t => catalog(t).find(x => x.id === id), pre = find('prefix'), suf = find('suffix');
-    html.push(`<p><b>Alone${r.parts.length > 1 ? ` (read as ${r.parts.map(p => p.name).join(' + ')})` : ''}:</b> ${esc(wordText(r))}</p>`);
-    if (pre) html.push(`<p><b>Before a core:</b> ${esc(prefixText(pre))}</p>`);
-    if (suf) html.push(`<p><b>After a core:</b> ${esc(affixText(suf))}</p>`);
-    if (w) {
-      const names = f => K.WORDS.filter(x => x.root === w.root && x.name !== id && f(x)).map(x => x.name).sort((a, b) => a.length - b.length);
-      const line = (label, l) => { if (l.length) html.push(`<p class="small muted">${label}: ${l.slice(0, 14).join(', ')}${l.length > 14 ? ` and ${l.length - 14} more` : ''}</p>`); };
-      line('Does exactly the same', names(x => x.pre === w.pre));
-      line('Same alone or at the end of a mantra, but different at the start', names(x => x.pre !== w.pre));
-    }
-    const t = [coreTable('Before each core', c => id + c), coreTable('After each core', c => c + id)];
-    html.push(...(role === 'suffix' ? t.reverse() : t));
-  }
-  $('#infoTitle').innerHTML = nameHtml(id);
-  $('#infoTitle').className = id.includes('~') ? '' : role === 'prefix' || role === 'suffix' ? 'r-' + role : mantraClass(id);
+  html.push(`<p>${esc(it ? itemText(it) : wordText(compute(id)))}</p>`);
+  const same = (type === 'prefix' ? catalog('prefix').filter(x => frontKey(lookup(x.id)) === frontKey(w))
+    : type === 'suffix' ? catalog('suffix').filter(x => sameSuffix(id, x.id))
+    : type === 'pair' ? [] : K.WORDS.filter(x => x.root === w.root).map(x => ({ id: x.name }))
+  ).map(x => x.id).filter(x => x !== id).sort((a, b) => a.length - b.length);
+  const label = { prefix: 'Does the same as a prefix', suffix: 'Does the same as a suffix' }[type] || 'Does the same alone or at the end of a mantra';
+  if (same.length) html.push(`<p class="small muted">${label}: ${same.slice(0, 14).join(', ')}${same.length > 14 ? `<span hidden>, ${same.slice(14).join(', ')}</span> <button type="button" class="linkish" data-more>and ${same.length - 14} more</button>` : ''}</p>`);
+  if (type === 'prefix') html.push(coreTable('Before each core', c => id + c));
+  else if (type === 'suffix') html.push(coreTable('After each core', c => c + id));
+  else if (type === 'pair') { const [a, b] = id.split('~'); html.push(coreTable('Around each core', c => a + c + b)); }
+  $('#infoTitle').innerHTML = nameHtml(id, type);
+  $('#infoTitle').className = type === 'pair' ? '' : type === 'prefix' || type === 'suffix' ? 'r-' + type : mantraClass(id);
   $('#infoBody').innerHTML = html.join('');
   $('#infoPool').checked = inPool(key);
-  $('#infoPoolAs').textContent = `as a ${key.split(':')[0]}`;
+  $('#infoPoolAs').textContent = `as a ${type}`;
   $('#infoFound').value = state.found[id] || '';
   $('#infoDlg').showModal();
   $('#infoDlg').scrollTop = 0;
@@ -481,7 +488,11 @@ async function importBackup(file) {
 $$('.tabs button').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
 $('#mantraIn').addEventListener('input', e => {
   const v = norm(e.target.value);
-  if (e.target.value !== v) e.target.value = v;
+  if (e.target.value !== v) {   // rewriting the text sends the cursor to the end, so put it back
+    const at = norm(e.target.value.slice(0, e.target.selectionStart)).length;
+    e.target.value = v;
+    e.target.setSelectionRange(at, at);
+  }
   state.current = v; save(); renderBuilder();
 });
 $('#labelIn').addEventListener('input', e => { state.label = e.target.value; save(); });
@@ -502,7 +513,7 @@ wireList($('#picker'), pick, renderPicker);
 
 document.addEventListener('click', e => {
   const i = e.target.closest('[data-info]');
-  if (i) openInfo(i.dataset.info, i.dataset.role, i.dataset.key);
+  if (i) openInfo(i.dataset.key);
 });
 $('#tab-builder').addEventListener('click', e => {
   const add = e.target.closest('[data-add]'), rm = e.target.closest('[data-remove]');
@@ -534,6 +545,8 @@ $('#saveDlg').addEventListener('click', e => {
 });
 $$('dialog').forEach(d => d.addEventListener('click', e => { if (e.target === d || e.target.closest('[data-close]')) d.close(); }));
 $('#infoBody').addEventListener('click', e => {
+  const m = e.target.closest('[data-more]');
+  if (m) { m.previousElementSibling.hidden = false; m.remove(); return; }
   const o = e.target.closest('[data-open]'); if (!o) return;
   const prev = { current: state.current, label: state.label };
   $('#infoDlg').close(); state.current = o.dataset.open; state.label = ''; showTab('builder'); scrollTo(0, 0);
