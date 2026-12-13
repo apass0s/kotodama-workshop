@@ -369,6 +369,10 @@ function renderResult() {
     desc = `<p class="desc">Damage ≈ ${amount} before magic defense and weaknesses.
       ${spirit ? `<label class="intl">Caster's Spirit <input id="intIn" type="number" inputmode="numeric" min="0" value="${esc(state.int)}" placeholder="?"></label>` : "The caster's Spirit doesn't matter."}</p>`;
   } else if (isHeal(r)) desc = `<p class="desc">Heals ${mult < 1 ? `(${r.power} + healing stat) × 0.75 HP each` : `${r.power} HP + the caster's healing stat`} in battle. The stat is hidden in the game; the Rules tab lists it.</p>`;
+  // suffixes only exist as whole dictionary words such as IGNA; after anything else the game reads them as the core
+  const root = r.parts[r.parts.length - 1], before = r.parts[r.parts.length - 2];
+  if (before && RANK_SUFFIXES.includes(root.name) && !CORES.includes(before.name))
+    notes.push(`${cur} isn't a word in the game, so ${root.name} is read as the core and ${r.parts.slice(0, -1).map(p => p.name).join(' + ')} as ${r.parts.length > 2 ? 'prefixes' : 'a prefix'}. Suffixes like ${root.name} only work after the nine cores.`);
   if (nature(r)) notes.push(`Nature mantra: half strength until the ${nature(r)} is purified.`);
   for (const s of r.steps) {
     if (s.rule === 'opposite') notes.push(`${s.e.name} has the opposite element, so it halves the power.`);
