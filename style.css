@@ -148,6 +148,8 @@ input:focus, select:focus, button:focus-visible { outline: 2px solid var(--gold)
 .breakdown summary { cursor: pointer; color: var(--muted); }
 .breakdown table, .logt { width: 100%; border-collapse: collapse; margin-top: 6px; }
 .breakdown th, .breakdown td, .logt th, .logt td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.breakdown .num { white-space: nowrap; }
+.breakdown tfoot td { font-weight: 700; }
 .breakdown td small { display: block; color: var(--muted); font: .7rem system-ui, sans-serif; }
 .num { text-align: right !important; white-space: nowrap; }
 .actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }

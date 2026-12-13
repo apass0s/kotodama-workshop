@@ -335,22 +335,25 @@ function renderPicker() {
   $('#picker .more').hidden = list.length <= pick.shown;
 }
 
-function stepText(s, prev) {
-  const a = s.after;
-  if (s.rule === 'root') return wordText(a);
-  if (s.rule === 'opposite') return 'opposite element: power halved, only its MP is added';
-  const out = [];
-  if (s.rule === 'fixed') out.push("no MP or power change: this effect ignores them");
-  else {
-    if (s.f & 2) out.push('resets the power');
-    out.push(`${signed(s.add)} power`);
-    if (s.rule === 'same') out.push('same element');
-    if (s.rule === 'other') out.push('unrelated element, so half its power');
+/* One row of "How the game reads it": only what this word does, not the totals so far */
+function stepRow(s, prev, power) {
+  const a = s.after, p = K.PRES[s.e.pre], w = K.ROOTS[s.e.root], out = [];
+  if (s.rule === 'root') return { text: `${effect(a)} · ${targets(a.t).toLowerCase()}`, mp: a.mp, power: power ? a.power : '—' };
+  if (s.rule === 'fixed') return { text: "does nothing: this effect can't be changed", mp: '—', power: '—' };
+  const row = { mp: s.f & 16 ? `= ${w[12] + p.mp}` : signed(p.mp), power: '—' };
+  if (power) row.power = s.rule === 'opposite' ? '÷ 2' : (s.f & 2 ? `= ${w[8] + s.add}` : signed(s.add)) + (s.repeated ? ', ÷ 2' : '');
+  if (s.f & 16) out.push('replaces the MP');
+  if (power) {
+    if (s.f & 2) out.push('replaces the power');
+    if (s.rule === 'opposite') out.push('opposite element, so it halves the power');
+    if (s.rule === 'other') out.push('unrelated element, so it gives half its power');
+    if (s.repeated) out.push('repeated word, so it then halves the power');
   }
-  if (!sameEffect(a, prev)) out.push(`becomes ${lower(effect(a))}`);
-  if ((a.t & 3) !== (prev.t & 3)) out.push(`now ${targets(a.t).toLowerCase()}`);
-  if (s.repeated) out.push('repeated word: power halved');
-  return out.join(' · ');
+  const same = sameEffect(a, prev);
+  if (!same) out.push(`turns it into: ${lower(effect(a))}`);
+  if ((a.t & 3) !== (prev.t & 3)) out.push(same ? howMany(a.t) : targets(a.t).toLowerCase());
+  row.text = out.join(' · ') || ((l => l.length ? `only changes the ${l.join(' and ')}` : 'changes nothing')([p.mp && 'MP', power && s.add && 'power'].filter(Boolean)));
+  return row;
 }
 function renderResult() {
   const box = $('#result'), cur = state.current, open = $('.breakdown', box)?.open;
@@ -372,7 +375,8 @@ function renderResult() {
   }
   let prev = null;
   const rows = r.steps.map(s => {
-    const html = `<tr><td class="mono">${s.e.name}<small>${s.rule === 'root' ? 'root' : 'prefix'}</small></td><td>${esc(stepText(s, prev))}</td><td class="num">${s.after.mp}</td><td class="num">${s.after.power}</td></tr>`;
+    const x = stepRow(s, prev, hasPower(r));
+    const html = `<tr><td class="mono">${s.e.name}<small>${s.rule === 'root' ? 'root' : 'prefix'}</small></td><td>${esc(x.text)}</td><td class="num">${x.mp}</td><td class="num">${x.power}</td></tr>`;
     prev = s.after; return html;
   }).join('');
   box.innerHTML = `
@@ -384,8 +388,8 @@ function renderResult() {
     </div>${desc}
     ${notes.length ? `<ul class="warnings">${[...new Set(notes)].map(n => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}
     <details class="breakdown"${open ? ' open' : ''}><summary>How the game reads it: ${r.parts.map(p => p.name).join(' + ')}</summary>
-      <table><thead><tr><th>Word</th><th>What it does</th><th class="num">MP</th><th class="num">Power</th></tr></thead><tbody>${rows}</tbody></table>
-      <p class="muted small">Applied from the last word to the first. MP and power are running totals.</p></details>
+      <table><thead><tr><th>Word</th><th>What it does</th><th class="num">MP</th><th class="num">Power</th></tr></thead><tbody>${rows}</tbody>${r.steps.length > 1 ? `<tfoot><tr><th colspan="2">Total</th><td class="num">${r.mp}</td><td class="num">${hasPower(r) ? r.power : '—'}</td></tr></tfoot>` : ''}</table>
+      ${r.steps.length > 1 ? '<p class="muted small">Applied from the last word to the first. Each line shows only what that word does.</p>' : ''}</details>
     ${missing.length ? `<p class="row-actions"><button type="button" id="poolAdd">Add ${missing.map(showKey).join(', ')} to my pool</button></p>` : ''}`;
 }
 
