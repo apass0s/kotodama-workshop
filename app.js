@@ -67,6 +67,8 @@ function targets(t) {
   const ally = !(t & 8);
   return n === 1 ? (ally ? 'One ally' : 'One enemy') : (ally ? 'All allies' : 'All enemies');
 }
+/* Some effects (XOL, NTE…) can't be changed: the game ignores every word in front of them */
+const ignoresFront = r => r.kind >> 6 === 2;
 const isDamage = r => [4, 5, 6, 7, 9, 10].includes(kindOf(r));
 const isHeal = r => [0x13, 0x1b].includes(kindOf(r));
 const hasPower = r => isDamage(r) || isHeal(r) || [0x0b, 0x11, 0x18, 0x19, 0x1a].includes(kindOf(r));
@@ -118,7 +120,7 @@ function catalog(type) {
   if (type === 'core') out = CORES.map(id => ({ id, type, r: BASE[id], mp: BASE[id].mp, power: BASE[id].power }));
   else if (type === 'word') out = K.WORDS.map(w => { const r = compute(w.name); return { id: w.name, type, r, mp: r.mp, power: hasPower(r) ? r.power : 0 }; });
   else if (type === 'prefix') out = K.WORDS.filter(w => w.name.length <= MAX_LETTERS - 2).map(w => { const p = K.PRES[w.pre]; return { id: w.name, type, p, w: K.ROOTS[w.root], mp: p.mp, power: p.power }; });
-  else if (type === 'suffix') out = K.WORDS.filter(w => w.name.length <= MAX_LETTERS - 2 && !CORES.includes(w.name) && !FRAME_WORDS.has(w.name)).map(w => affix(w.name, c => c + w.name, RANK_SUFFIXES.includes(w.name))).filter(Boolean);
+  else if (type === 'suffix') out = K.WORDS.filter(w => w.name.length <= MAX_LETTERS - 2 && !CORES.includes(w.name) && !FRAME_WORDS.has(w.name) && !ignoresFront(compute(w.name))).map(w => affix(w.name, c => c + w.name, RANK_SUFFIXES.includes(w.name))).filter(Boolean);
   else out = PAIRS.map(id => { const [a, b] = id.split('~'); return affix(id, c => a + c + b, true); });
   // rank affixes that aren't dictionary words on their own (they only exist glued to a core)
   if (type === 'suffix') for (const s of RANK_SUFFIXES) if (!out.some(x => x.id === s)) out.push(affix(s, c => c + s, true));
@@ -148,7 +150,7 @@ function affixText(it) {
   if (except.length) out.push(`differs with ${except.join(', ')}`);
   return out.join(' · ');
 }
-const wordText = r => `${r.mp} MP · ${effect(r)} · ${targets(r.t).toLowerCase()}${hasPower(r) ? ` · power ${r.power}` : ''}`;
+const wordText = r => `${r.mp} MP · ${effect(r)} · ${targets(r.t).toLowerCase()}${hasPower(r) ? ` · power ${r.power}` : ''}${ignoresFront(r) ? ' · ignores anything in front' : ''}`;
 const itemText = it => it.type === 'prefix' ? prefixText(it) : it.c ? affixText(it) : wordText(it.r);
 
 /* Splits a mantra the way a player thinks of it: KAA + IG + LUS */
@@ -201,7 +203,11 @@ function sanitize(s) {
   s = obj(s);
   const pool = {}, g = Array.isArray(s.grimoire) ? s.grimoire : [];
   for (const key of Object.keys(obj(s.pool))) {
-    if (s.v === 4) { if (/^(core|prefix|suffix|word):[A-Z]+$|^pair:[A-Z]+~[A-Z]+$/.test(key)) pool[key] = true; continue; }
+    if (s.v === 4) {
+      if (!/^(core|prefix|suffix|word):[A-Z]+$|^pair:[A-Z]+~[A-Z]+$/.test(key)) continue;
+      pool[key.startsWith('suffix:') && !listed(key) && lookup(key.slice(7)) ? 'word:' + key.slice(7) : key] = true;
+      continue;
+    }
     // older saves didn't store the type: keep each word only as what it's mainly used for
     if (!/^[A-Z]+(~[A-Z]+)?$/.test(key)) continue;
     const type = key.includes('~') ? 'pair' : CORES.includes(key) ? 'core' : RANK_SUFFIXES.includes(key) ? 'suffix' : !FRAME_WORDS.has(key) && listed(`prefix:${key}`) ? 'prefix' : 'word';
